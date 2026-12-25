@@ -1,0 +1,45 @@
+# Windows ARM64 development build
+
+This experimental build uses the MSYS2 CLANGARM64 environment and builds a
+native ARM64 GUI. It follows upstream Windows CI's Release, snapshot and
+experimental configuration. The application uses DLLs from `C:\msys64`; it
+is not a standalone distribution.
+
+## Prerequisites
+
+Install the ARM64 MSYS2 distribution in `C:\msys64` and update it with
+`pacman -Syu`. In a CLANGARM64 shell, run
+`bash "$(cygpath -u 'scripts\msys2-install-dependencies.sh')"` from the source
+checkout. The script installs the upstream Windows CI dependency set.
+
+Initialize the submodules with `git submodule update --init --recursive`.
+At upstream revision `b668247d849a115c11e488eca402a65fe0e202c1`, Clipper2
+and Manifold need missing standard-library includes when built with MSYS2
+Clang and libc++. Apply these patches once from the repository root:
+
+```powershell
+git -C submodules\Clipper2 apply ..\..\scripts\windows-arm64-clipper2.patch
+git -C submodules\manifold apply ..\..\scripts\windows-arm64-manifold.patch
+```
+
+These are local submodule modifications, not changes recorded by the parent
+repository. On an upstream update, inspect and reapply them only if still
+needed. Avoid overwriting other submodule changes.
+
+## Build and run
+
+From an MSYS2 CLANGARM64 shell at the repository root:
+
+```sh
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DEXPERIMENTAL=ON -DSNAPSHOT=ON
+cmake --build build-arm64 --parallel 6
+cmake --install build-arm64 --prefix 'build-arm64\install'
+```
+
+Run `scripts\run-windows-arm64.cmd` from Windows, or launch
+`build-arm64\install\openscad.exe` from the CLANGARM64 shell. The launcher
+adds the MSYS2 runtime directories to `PATH` for this process only.
+
+To follow new nightly development, fetch upstream's `master` branch, integrate
+it into the ARM64 development branch, update submodules, and review the patches
+before rebuilding. Upstream changes can require additional compatibility work.

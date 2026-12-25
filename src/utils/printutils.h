@@ -1,7 +1,9 @@
 #pragma once
 
-#include <libintl.h>
+// Include cstdio before libintl can define snprintf macros.
+#include <cstdio>
 
+#include <libintl.h>
 #include <clocale>
 #include <cstddef>
 #include <initializer_list>
