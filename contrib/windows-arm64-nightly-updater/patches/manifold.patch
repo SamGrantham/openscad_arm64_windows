@@ -1,0 +1,22 @@
+diff --git a/include/manifold/manifold.h b/include/manifold/manifold.h
+--- a/include/manifold/manifold.h
++++ b/include/manifold/manifold.h
+@@ -15,6 +15,7 @@
+ #pragma once
+ #include <cstdint>  // uint32_t, uint64_t
+ #include <functional>
++#include <iosfwd>
+ #include <memory>  // needed for shared_ptr
+ #include <mutex>
+ 
+diff --git a/include/manifold/mesh.h b/include/manifold/mesh.h
+--- a/include/manifold/mesh.h
++++ b/include/manifold/mesh.h
+@@ -15,6 +15,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <iosfwd>
+ #include <type_traits>
+ #include <vector>
+ 

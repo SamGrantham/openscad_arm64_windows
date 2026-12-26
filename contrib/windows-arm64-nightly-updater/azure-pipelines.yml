@@ -1,0 +1,24 @@
+trigger:
+  branches:
+    include:
+      - '*'
+
+pool:
+  vmImage: windows-2022
+
+steps:
+  - task: PowerShell@2
+    displayName: Test nightly checker
+    inputs:
+      pwsh: true
+      filePath: Test-Nightly.ps1
+  - task: PowerShell@2
+    displayName: Test updater safety
+    inputs:
+      pwsh: true
+      filePath: Test-Updater.ps1
+  - task: PowerShell@2
+    displayName: Test task registration
+    inputs:
+      pwsh: true
+      filePath: Test-Registration.ps1
