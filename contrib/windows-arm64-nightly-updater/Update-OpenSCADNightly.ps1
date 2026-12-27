@@ -319,6 +319,67 @@ function Install-Nightly {
     $backup
 }
 
+function Get-OpenSCADDesktop {
+    [Environment]::GetFolderPath('DesktopDirectory')
+}
+
+function Update-OpenSCADDesktopShortcut {
+    param([string]$Desktop, [string]$Install, [string]$Source)
+    if (-not (Test-Path -LiteralPath $Desktop -PathType Container)) {
+        throw "Desktop directory not found: $Desktop"
+    }
+    $path = Join-Path $Desktop 'OpenSCAD.lnk'
+    $launcher = Join-Path $Install 'run-openscad-arm64.cmd'
+    $exe = Join-Path $Install 'openscad.exe'
+    foreach ($file in @($launcher, $exe)) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Shortcut target missing: $file" }
+    }
+    $temporary = Join-Path $Desktop ("OpenSCAD.$([guid]::NewGuid().ToString('N')).tmp.lnk")
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        if (Test-Path -LiteralPath $path) {
+            $item = Get-Item -LiteralPath $path -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Refusing to overwrite an unsafe desktop shortcut: $path"
+            }
+            $existing = $shell.CreateShortcut($path)
+            try {
+                $legacy = Join-Path $Source 'scripts\run-windows-arm64.cmd'
+                if ($existing.TargetPath -ine $launcher -and $existing.TargetPath -ine $legacy) {
+                    throw "Desktop shortcut points to another application; not overwriting: $path"
+                }
+                if ($existing.Arguments -ne '') {
+                    throw "Desktop shortcut has custom arguments; not overwriting: $path"
+                }
+            }
+            finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($existing) }
+            Copy-Item -LiteralPath $path -Destination $temporary
+        }
+        $shortcut = $shell.CreateShortcut($temporary)
+        try {
+            $shortcut.TargetPath = $launcher
+            $shortcut.Arguments = ''
+            $shortcut.WorkingDirectory = $Install
+            $shortcut.IconLocation = "$exe,0"
+            $shortcut.Save()
+        }
+        finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
+        $verified = $shell.CreateShortcut($temporary)
+        try {
+            if ($verified.TargetPath -ine $launcher -or $verified.WorkingDirectory -ine $Install -or
+                $verified.Arguments -ne '') {
+                throw 'Desktop shortcut verification failed.'
+            }
+        }
+        finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($verified) }
+        [IO.File]::Move($temporary, $path, $true)
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+    }
+}
+
 function Invoke-OpenSCADUpdate {
     param([string]$Source, [string]$Directory, [string]$Install, [switch]$CheckOnly,
         [switch]$ValidateOnly, [string]$InitializeInstalledCommit)
@@ -365,6 +426,9 @@ function Invoke-OpenSCADUpdate {
             throw 'Published nightly is not a descendant of the installed source; refusing a downgrade or rewrite.'
         }
         if ($target -ceq $current -and -not $ValidateOnly) {
+            if (-not $CheckOnly) {
+                Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source
+            }
             Write-UpdaterEvent $Directory 'up_to_date' @{version = $state.version; commit = $current}
             if ($CheckOnly) { Write-Output "Up to date: $($state.version) ($current)" }
             return
@@ -388,6 +452,8 @@ function Invoke-OpenSCADUpdate {
         Assert-Arm64 'C:\msys64\clangarm64\bin\Qt6Core.dll'
         $backup = Install-Nightly $built.path $Install $Directory $record $state.executable_sha256
         Write-UpdaterEvent $Directory 'installed' @{version = $nightly.version; commit = $target; backup = $backup}
+        try { Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source }
+        catch { throw "OpenSCAD installed successfully, but the desktop shortcut update failed: $($_.Exception.Message)" }
         Add-UpdaterNotice $Directory "OpenSCAD ARM64 updated to $($nightly.version). The previous installation is retained at $backup."
     }
     catch {

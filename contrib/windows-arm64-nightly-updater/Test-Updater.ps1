@@ -18,6 +18,21 @@ function Get-OpenSCADProcesses {
     if ($script:running) { [pscustomobject]@{Id = 123} }
 }
 
+function Get-OpenSCADDesktop {
+    $script:desktop
+}
+
+function Use-TestShortcut {
+    param([string]$Path, [scriptblock]$Action)
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $shortcut = $shell.CreateShortcut($Path)
+        try { & $Action $shortcut }
+        finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
+    }
+    finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+}
+
 $root = Join-Path ([IO.Path]::GetTempPath()) ('OpenSCADUpdater-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
@@ -32,7 +47,8 @@ try {
     $install = Join-Path $programs 'OpenSCAD Nightly ARM64'
     $build = Join-Path $root 'build'
     $state = Join-Path $root 'state'
-    New-Item -ItemType Directory -Path $install, $build, $state -Force | Out-Null
+    $script:desktop = Join-Path $root 'desktop'
+    New-Item -ItemType Directory -Path $install, $build, $state, $script:desktop -Force | Out-Null
     Assert-Throws { Copy-BuildConsole $build } 'console launcher not found'
     New-Item -ItemType Directory -Path (Join-Path $build 'winconsole') | Out-Null
     [IO.File]::WriteAllText((Join-Path $build 'winconsole\openscad.com'), 'test console')
@@ -71,6 +87,35 @@ try {
     Assert-Test (Test-Path (Join-Path $backup 'previous.txt')) 'Previous installation is retained'
     Assert-Test ((Get-FileHash (Join-Path $install 'openscad.exe')).Hash -ceq $record.executable_sha256) 'Validated binary installed'
     Assert-Test (-not (Test-Path (Join-Path $state 'needs-attention.json'))) 'Successful install clears latch'
+
+    $shortcutPath = Join-Path $script:desktop 'OpenSCAD.lnk'
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        $shortcut.TargetPath = Join-Path $root 'scripts\run-windows-arm64.cmd'
+        $shortcut.Save()
+    }
+    Update-OpenSCADDesktopShortcut $script:desktop $install $root
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        Assert-Test ($shortcut.TargetPath -ieq (Join-Path $install 'run-openscad-arm64.cmd')) 'Legacy desktop shortcut points to installed launcher'
+        Assert-Test ($shortcut.WorkingDirectory -ieq $install) 'Shortcut working directory is updated'
+        $shortcut.TargetPath = Join-Path $root 'another-app.exe'
+        $shortcut.Save()
+    }
+    Assert-Throws { Update-OpenSCADDesktopShortcut $script:desktop $install $root } 'another application'
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        Assert-Test ($shortcut.TargetPath -ieq (Join-Path $root 'another-app.exe')) 'Unrelated shortcut is preserved'
+        $shortcut.TargetPath = Join-Path $install 'run-openscad-arm64.cmd'
+        $shortcut.Arguments = '--custom'
+        $shortcut.Save()
+    }
+    Assert-Throws { Update-OpenSCADDesktopShortcut $script:desktop $install $root } 'custom arguments'
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        Assert-Test ($shortcut.Arguments -ceq '--custom') 'Custom shortcut arguments are preserved'
+    }
+    Remove-Item -LiteralPath $shortcutPath
 
     $script:originalWriter = (Get-Command Write-UpdaterJson).ScriptBlock
     function Write-UpdaterJson {
@@ -115,12 +160,42 @@ exit /b 0
     Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly
     Assert-Test ($script:builds -eq 0) 'Check-only does not build'
     $script:target = 'a' * 40
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly
+    Assert-Test (-not (Test-Path -LiteralPath $shortcutPath)) 'Check-only does not create a shortcut'
     Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
     Assert-Test ($script:builds -eq 0) 'Same upstream commit does not build'
+    Assert-Test (Test-Path -LiteralPath $shortcutPath) 'Up-to-date run repairs missing desktop shortcut'
     $script:target = 'b' * 40
     $script:allowAncestry = $false
     Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install } 'not on upstream master'
     Assert-Test ($script:builds -eq 0) 'Rejected source does not build'
+    $script:allowAncestry = $true
+    function Assert-Arm64 {}
+    function Build-Nightly {
+        $script:builds++
+        [pscustomobject]@{path = $build; log = (Join-Path $root 'build.log')}
+    }
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        $shortcut.TargetPath = Join-Path $root 'another-app.exe'
+        $shortcut.Save()
+    }
+    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install } 'installed successfully.*shortcut update failed.*another application'
+    $installedState = Get-Content -LiteralPath (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
+    Assert-Test ($installedState.upstream_commit -ceq $script:target) 'Shortcut failure does not roll back a completed installation'
+    Assert-Test (-not (Test-Path (Join-Path $state 'needs-attention.json'))) 'Shortcut failure does not leave an installation latch'
+    $events = @(Get-Content -LiteralPath (Join-Path $state 'updater.jsonl') | ConvertFrom-Json)
+    Assert-Test (@($events | Where-Object event -eq 'installed').Count -eq 1) 'Completed installation is recorded before shortcut failure'
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        $shortcut.TargetPath = Join-Path $root 'scripts\run-windows-arm64.cmd'
+        $shortcut.Save()
+    }
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        Assert-Test ($shortcut.TargetPath -ieq (Join-Path $install 'run-openscad-arm64.cmd')) 'Next up-to-date run retries shortcut update'
+    }
     Write-Host 'PASS: updater checks, install, rollback, safety latch, process and tamper checks'
 }
 finally {

@@ -23,6 +23,13 @@ the reported version, and hashes every file copied into the installation.
 These checks do not replace testing the GUI or validate future settings
 migrations.
 
+After installation, the updater creates or refreshes `OpenSCAD.lnk` on the
+current user's desktop to launch the installed ARM64 build. It also checks the
+shortcut on later up-to-date runs, retrying if a prior shortcut update failed.
+It refuses to overwrite a shortcut pointing elsewhere or with custom arguments.
+A shortcut failure is reported; it does not roll back an already installed
+build. Check-only and validation-only runs do not change the shortcut.
+
 ## Requirements and setup
 
 Use PowerShell 7, Git for Windows, and an ARM64 MSYS2 CLANGARM64 toolchain with
