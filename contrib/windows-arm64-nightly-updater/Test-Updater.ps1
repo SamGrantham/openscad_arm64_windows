@@ -145,8 +145,14 @@ try {
     $fakeGit = Join-Path $root 'git.cmd'
     [IO.File]::WriteAllText($fakeGit, @'
 @echo off
-if "%3"=="remote" echo https://github.com/openscad/openscad.git
+if "%3"=="remote" (
+    if "%5"=="--push" (echo https://github.com/example/openscad.git) else (echo https://github.com/openscad/openscad.git)
+)
 if "%3"=="rev-parse" echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+if "%3"=="push" (
+    >>"%~dp0published.txt" echo %8 %9
+    if exist "%~dp0reject-push" exit /b 1
+)
 exit /b 0
 '@)
     $script:target = 'b' * 40
@@ -180,7 +186,9 @@ exit /b 0
         $shortcut.TargetPath = Join-Path $root 'another-app.exe'
         $shortcut.Save()
     }
-    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install } 'installed successfully.*shortcut update failed.*another application'
+    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource } 'installed successfully.*shortcut update failed.*another application'
+    $published = Join-Path $root 'published.txt'
+    Assert-Test (-not (Test-Path $published)) 'Source is not pushed before shortcut finalization'
     $installedState = Get-Content -LiteralPath (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
     Assert-Test ($installedState.upstream_commit -ceq $script:target) 'Shortcut failure does not roll back a completed installation'
     Assert-Test (-not (Test-Path (Join-Path $state 'needs-attention.json'))) 'Shortcut failure does not leave an installation latch'
@@ -191,7 +199,18 @@ exit /b 0
         $shortcut.TargetPath = Join-Path $root 'scripts\run-windows-arm64.cmd'
         $shortcut.Save()
     }
-    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly -PublishSource
+    Assert-Test (-not (Test-Path $published)) 'Check-only never publishes installed source'
+    $rejectPush = Join-Path $root 'reject-push'
+    New-Item -ItemType File -Path $rejectPush | Out-Null
+    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource } 'local installation remains in place'
+    Assert-Test (-not (Test-Path (Join-Path $state 'needs-attention.json'))) 'Publication failure does not latch installation'
+    Remove-Item -LiteralPath $rejectPush
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource
+    $pushes = @(Get-Content -LiteralPath $published)
+    $expectedPush = "https://github.com/example/openscad.git $($script:target):refs/tags/windows-arm64-2026.12.27-bbbbbbbbbbbb"
+    Assert-Test ($pushes.Count -eq 2 -and $pushes[0] -ceq $expectedPush -and $pushes[1] -ceq $expectedPush) "Retry pushes only the installed source tag: $($pushes -join '; ')"
+    Assert-Test ($script:builds -eq 1) 'Publication retry does not rebuild'
     Use-TestShortcut $shortcutPath {
         param($shortcut)
         Assert-Test ($shortcut.TargetPath -ieq (Join-Path $install 'run-openscad-arm64.cmd')) 'Next up-to-date run retries shortcut update'

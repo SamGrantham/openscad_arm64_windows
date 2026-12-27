@@ -5,6 +5,7 @@ param(
     [switch]$CheckOnly,
     [switch]$ValidateOnly,
     [string]$InitializeInstalledCommit,
+    [switch]$PublishSource,
     [switch]$LibraryOnly
 )
 
@@ -380,9 +381,45 @@ function Update-OpenSCADDesktopShortcut {
     }
 }
 
+function Publish-InstalledSource {
+    param([string]$Git, [string]$Source, [string]$Directory, $State)
+    # Initialization can adopt a manual build; only updater-validated installs are published.
+    if (-not $State.PSObject.Properties['build_log'] -or -not $State.build_log) { return }
+    if ($State.version -cnotmatch '^\d{4}\.\d{2}\.\d{2}$' -or
+        $State.upstream_commit -cnotmatch '^[0-9a-f]{40}$') {
+        throw 'Invalid installed version or source commit for GitHub publication.'
+    }
+    $urls = @(& $Git -C $Source remote get-url --push --all origin)
+    if ($LASTEXITCODE -ne 0 -or $urls.Count -ne 1 -or
+        $urls[0] -cnotmatch '^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+\.git$' -or
+        $urls[0] -ieq 'https://github.com/openscad/openscad.git') {
+        throw 'Publication requires a single HTTPS GitHub origin other than upstream OpenSCAD.'
+    }
+    $commit = $State.upstream_commit
+    $tag = "windows-arm64-$($State.version)-$($commit.Substring(0, 12))"
+    $previousPrompt = $env:GIT_TERMINAL_PROMPT
+    $previousInteractive = $env:GCM_INTERACTIVE
+    try {
+        $env:GIT_TERMINAL_PROMPT = '0'
+        $env:GCM_INTERACTIVE = 'Never'
+        $output = & $Git -C $Source push --porcelain --no-follow-tags --recurse-submodules=no `
+            $urls[0] "${commit}:refs/tags/$tag" 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not publish installed source tag $tag. The local installation remains in place; a later run will retry. $($output -join ' ')"
+        }
+        if (@($output | Where-Object { "$_" -match '^\*\s' }).Count) {
+            Write-UpdaterEvent $Directory 'source_published' @{tag = $tag; commit = $commit}
+        }
+    }
+    finally {
+        $env:GIT_TERMINAL_PROMPT = $previousPrompt
+        $env:GCM_INTERACTIVE = $previousInteractive
+    }
+}
+
 function Invoke-OpenSCADUpdate {
     param([string]$Source, [string]$Directory, [string]$Install, [switch]$CheckOnly,
-        [switch]$ValidateOnly, [string]$InitializeInstalledCommit)
+        [switch]$ValidateOnly, [string]$InitializeInstalledCommit, [switch]$PublishSource)
     New-Item -ItemType Directory -Path $Directory -Force | Out-Null
     $lease = $null
     try {
@@ -428,6 +465,7 @@ function Invoke-OpenSCADUpdate {
         if ($target -ceq $current -and -not $ValidateOnly) {
             if (-not $CheckOnly) {
                 Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source
+                if ($PublishSource) { Publish-InstalledSource $git $Source $Directory $state }
             }
             Write-UpdaterEvent $Directory 'up_to_date' @{version = $state.version; commit = $current}
             if ($CheckOnly) { Write-Output "Up to date: $($state.version) ($current)" }
@@ -437,6 +475,10 @@ function Invoke-OpenSCADUpdate {
             Write-UpdaterEvent $Directory 'update_available' @{version = $nightly.version; commit = $target}
             Write-Output "Update available: $($nightly.version) ($target)"
             return
+        }
+        if ($PublishSource -and -not $ValidateOnly) {
+            # Retry the previous install before it can be superseded in state.json.
+            Publish-InstalledSource $git $Source $Directory $state
         }
         $built = Build-Nightly $git $Source $Directory $target $nightly.version
         if ($ValidateOnly) {
@@ -454,6 +496,9 @@ function Invoke-OpenSCADUpdate {
         Write-UpdaterEvent $Directory 'installed' @{version = $nightly.version; commit = $target; backup = $backup}
         try { Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source }
         catch { throw "OpenSCAD installed successfully, but the desktop shortcut update failed: $($_.Exception.Message)" }
+        if ($PublishSource) {
+            Publish-InstalledSource $git $Source $Directory ([pscustomobject]$record)
+        }
         Add-UpdaterNotice $Directory "OpenSCAD ARM64 updated to $($nightly.version). The previous installation is retained at $backup."
     }
     catch {
@@ -471,7 +516,8 @@ if (-not $LibraryOnly) {
     $install = Join-Path $env:LOCALAPPDATA 'Programs\OpenSCAD Nightly ARM64'
     try {
         Invoke-OpenSCADUpdate -Source $SourceDirectory -Directory $StateDirectory -Install $install `
-            -CheckOnly:$CheckOnly -ValidateOnly:$ValidateOnly -InitializeInstalledCommit $InitializeInstalledCommit
+            -CheckOnly:$CheckOnly -ValidateOnly:$ValidateOnly -InitializeInstalledCommit $InitializeInstalledCommit `
+            -PublishSource:$PublishSource
     }
     finally { Show-UpdaterNotices $StateDirectory }
 }

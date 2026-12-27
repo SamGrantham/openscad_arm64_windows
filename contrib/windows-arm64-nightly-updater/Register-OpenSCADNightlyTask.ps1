@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([string]$StateDirectory = (Join-Path $env:LOCALAPPDATA 'OpenSCADNightlyUpdater'))
+param(
+    [string]$StateDirectory = (Join-Path $env:LOCALAPPDATA 'OpenSCADNightlyUpdater'),
+    [switch]$PublishSource
+)
 
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath (Join-Path $StateDirectory 'state.json'))) {
@@ -30,8 +33,9 @@ New-Item -ItemType Directory -Path $patches -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'patches') -File |
     Copy-Item -Destination $patches -Force
 $pwsh = (Get-Command pwsh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$publishArgument = if ($PublishSource) { ' -PublishSource' } else { '' }
 $action = New-ScheduledTaskAction -Execute $pwsh `
-    -Argument "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File `"$scriptPath`" -StateDirectory `"$StateDirectory`"" `
+    -Argument "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File `"$scriptPath`" -StateDirectory `"$StateDirectory`"$publishArgument" `
     -WorkingDirectory $runtime
 $daily = New-ScheduledTaskTrigger -Daily -At '04:00'
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $sid

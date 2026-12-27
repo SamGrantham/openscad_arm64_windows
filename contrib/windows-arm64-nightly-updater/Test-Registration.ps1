@@ -38,12 +38,14 @@ try {
     [IO.File]::WriteAllText((Join-Path $root 'state.json'), '{}')
     . (Join-Path $PSScriptRoot 'Register-OpenSCADNightlyTask.ps1') -StateDirectory $root | Out-Null
     $first = $script:registered.Actions[0].Arguments
+    if ($first -match '-PublishSource\b') { throw 'FAIL: source publication requires opt-in' }
     if ($first -notmatch '-File\s+"([^"]+)"') { throw 'FAIL: first task action' }
     $firstScript = $Matches[1]
     if (-not (Test-Path -LiteralPath $firstScript)) { throw 'FAIL: first deployment missing' }
 
-    . (Join-Path $PSScriptRoot 'Register-OpenSCADNightlyTask.ps1') -StateDirectory $root | Out-Null
+    . (Join-Path $PSScriptRoot 'Register-OpenSCADNightlyTask.ps1') -StateDirectory $root -PublishSource | Out-Null
     $second = $script:registered.Actions[0].Arguments
+    if ($second -notmatch ' -PublishSource$') { throw 'FAIL: publishing flag missing from task action' }
     if ($first -ceq $second -or -not (Test-Path -LiteralPath $firstScript)) {
         throw 'FAIL: re-registration must retain the previous deployment'
     }

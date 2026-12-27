@@ -71,6 +71,22 @@ pwsh -NoProfile -File .\Test-Registration.ps1
 current, without replacing the installed application. `-CheckOnly` fetches
 nightly metadata and upstream refs, but does not build or install.
 
+## GitHub source tracking
+
+Opt in with `-PublishSource` on the registration command (including when
+re-registering), or on a normal manual update. The task uses the source
+checkout's GitHub `origin` and the current user's existing Git credentials,
+without prompting. After installation and the shortcut update, it pushes an
+immutable `windows-arm64-YYYY.MM.DD-<12-character-commit>` tag pointing to the
+exact upstream source revision. The ARM64 build also applies the patches in
+`patches`; the tag itself is upstream source, not the patched working tree or
+a downloadable binary. Existing tags are never force-updated.
+
+The next normal run retries publication for the installed version, even when
+there is no update, and must publish it before replacing it with a newer build.
+Publication failure is reported without undoing the installation. Check-only,
+validation-only and manually initialized builds are not published.
+
 ## Recovery
 
 The updater stages a complete verified copy before switching directories. The
