@@ -54,6 +54,9 @@ applies the tracked submodule patches, and runs the same four focused tests
 as the local updater before uploading any build.
 The MSYS2 Bash helper can run under x64 emulation; the compiler, Qt runtime,
 and built OpenSCAD executables must pass ARM64 architecture checks.
+Rendering tests use checksummed ARM64 Mesa llvmpipe because the hosted
+runner's default OpenGL does not provide framebuffer-object support. Mesa
+is placed only beside the test binaries and is not included in the ZIP.
 
 Successful runs upload a ZIP, SHA-256 checksum, provenance JSON, and dependency
 package versions. Diagnostic logs are uploaded even on failure. Artifacts are

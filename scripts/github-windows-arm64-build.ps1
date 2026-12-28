@@ -90,6 +90,14 @@ Invoke-Native (Join-Path $bin 'cmake.exe') @('-S', $root, '-B', $build, '-G', 'N
     "-DOPENSCAD_VERSION=$Version", "-DOPENSCAD_COMMIT=$commit")
 Invoke-Native (Join-Path $bin 'cmake.exe') @('--build', $build, '--parallel', '4')
 Copy-Item (Join-Path $build 'winconsole\openscad.com') (Join-Path $build 'openscad.com')
+$mesaHash = '90145336fa754b454938318b8f2d9f58cc121ec7f27eed25eb4da387bad26ca8'
+$mesa = Join-Path $env:RUNNER_TEMP 'mesa-llvmpipe-arm64.7z'
+Invoke-WebRequest 'https://github.com/mmozeiko/build-mesa/releases/download/26.3.3/mesa-llvmpipe-arm64-26.3.3.7z' `
+    -OutFile $mesa -TimeoutSec 300
+if ((Get-FileHash $mesa).Hash.ToLowerInvariant() -cne $mesaHash) { throw 'Mesa archive checksum mismatch.' }
+Invoke-Native 'C:\Program Files\7-Zip\7z.exe' @('x', $mesa, "-o$build", '-y')
+Assert-Arm64 (Join-Path $build 'opengl32.dll')
+$env:GALLIUM_DRIVER = 'llvmpipe'
 $tests = @('render-cgal_cube-tests', 'render-manifold_cube-tests', 'render-stl_cube10', 'validatestl_binary_solid')
 foreach ($test in $tests) {
     Invoke-Native (Join-Path $bin 'ctest.exe') @('--test-dir', $build, '--output-on-failure',
@@ -118,6 +126,8 @@ $hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
     tests_passed = $tests
     archive_sha256 = $hash
     msys2_installer_sha256 = $installerHash
+    test_renderer = 'Mesa 26.3.3 ARM64 llvmpipe'
+    mesa_archive_sha256 = $mesaHash
     workflow_run = "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
     standalone = $false
     runtime_requirement = 'Matching MSYS2 CLANGARM64 DLLs and Qt plugins; not ready for automatic installation.'
