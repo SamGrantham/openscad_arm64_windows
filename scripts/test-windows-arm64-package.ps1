@@ -33,9 +33,14 @@ foreach ($entry in $manifest) {
     }
 }
 foreach ($required in 'openscad.exe', 'openscad.com', 'Qt6Core.dll', 'plugins\platforms\qwindows.dll',
-    'qt.conf', 'COPYING', 'run-openscad-portable.cmd', 'etc\fonts\fonts.conf') {
+    'qt.conf', 'COPYING', 'run-openscad-portable.cmd', 'run-openscad-arm64.cmd', 'etc\fonts\fonts.conf') {
     if (-not (Test-Path -LiteralPath (Join-Path $package $required) -PathType Leaf)) {
         throw "Missing package runtime: $required"
+    }
+}
+foreach ($required in 'color-schemes', 'examples', 'fonts', 'libraries', 'locale', 'shaders', 'templates') {
+    if (-not (Test-Path -LiteralPath (Join-Path $package $required) -PathType Container)) {
+        throw "Missing package resource directory: $required"
     }
 }
 

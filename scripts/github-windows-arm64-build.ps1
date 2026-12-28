@@ -64,7 +64,7 @@ $commit = & git rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve tested candidate.' }
 if ($env:GITHUB_EVENT_NAME -eq 'schedule') {
     $tag = "windows-arm64-build-$Version-$($commit.Substring(0, 12))"
-    $existing = & gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName --jq '.[].tagName'
+    $existing = & gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName,isDraft --jq '.[] | select(.isDraft == false) | .tagName'
     if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing ARM64 releases.' }
     if ($tag -cin $existing) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'skipped=true'
@@ -148,7 +148,7 @@ if ($LASTEXITCODE -ne 0 -or $reported -notmatch ('OpenSCAD version ' + [regex]::
 $artifacts = Join-Path $root 'pilot-artifacts'
 New-Item -ItemType Directory -Path $artifacts | Out-Null
 $zip = Join-Path $artifacts "OpenSCAD-$Version-$($commit.Substring(0, 12))-ARM64.zip"
-Compress-Archive -Path (Join-Path $install '*') -DestinationPath $zip
+[IO.Compression.ZipFile]::CreateFromDirectory($install, $zip)
 if ($commit -cne $startingCommit) {
     Invoke-Native 'git' @('bundle', 'create', (Join-Path $artifacts 'candidate.bundle'), 'HEAD', "^$startingCommit")
 }
