@@ -43,3 +43,23 @@ adds the MSYS2 runtime directories to `PATH` for this process only.
 To follow new nightly development, fetch upstream's `master` branch, integrate
 it into the ARM64 development branch, update submodules, and review the patches
 before rebuilding. Upstream changes can require additional compatibility work.
+
+## GitHub-hosted build pilot
+
+The **Windows ARM64 build pilot** workflow is manually triggered from the
+Actions tab on the `windows-arm64` branch. Supply the published nightly
+version corresponding to the source revision you are building. It uses a
+native Windows ARM64 runner, installs and verifies a native MSYS2 toolchain,
+applies the tracked submodule patches, and runs the same four focused tests
+as the local updater before uploading any build.
+
+Successful runs upload a ZIP, SHA-256 checksum, provenance JSON, and dependency
+package versions. Diagnostic logs are uploaded even on failure. Artifacts are
+retained for 14 days. This pilot does not publish releases, update branches,
+install applications, or change the local updater.
+
+The ZIP is not standalone: it does not bundle the MSYS2 runtime DLLs or Qt
+plugins. Do not feed it into the updater yet. Runtime packaging and clean-machine
+validation are required before switching installation to downloaded builds.
+MSYS2 packages are rolling releases; the installer hash and package list are
+recorded to make failures diagnosable, not to promise reproducible binaries.
