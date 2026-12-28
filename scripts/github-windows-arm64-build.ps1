@@ -54,7 +54,7 @@ $process = Start-Process -FilePath $installer -ArgumentList @('in', '--confirm-c
     '--accept-messages', '--root', $msys) -Wait -PassThru
 if ($process.ExitCode -ne 0) { throw "MSYS2 installation failed: $($process.ExitCode)" }
 $bash = Join-Path $msys 'usr\bin\bash.exe'
-Assert-Arm64 $bash
+if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { throw 'MSYS2 Bash helper is missing.' }
 $env:MSYSTEM = 'CLANGARM64'
 $env:CHERE_INVOKING = '1'
 Invoke-Native $bash @('-lc', 'pacman --noconfirm -Syu')

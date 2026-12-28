@@ -52,6 +52,8 @@ version corresponding to the source revision you are building. It uses a
 native Windows ARM64 runner, installs and verifies a native MSYS2 toolchain,
 applies the tracked submodule patches, and runs the same four focused tests
 as the local updater before uploading any build.
+The MSYS2 Bash helper can run under x64 emulation; the compiler, Qt runtime,
+and built OpenSCAD executables must pass ARM64 architecture checks.
 
 Successful runs upload a ZIP, SHA-256 checksum, provenance JSON, and dependency
 package versions. Diagnostic logs are uploaded even on failure. Artifacts are
