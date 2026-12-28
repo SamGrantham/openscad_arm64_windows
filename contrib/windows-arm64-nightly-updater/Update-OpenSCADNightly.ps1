@@ -67,8 +67,51 @@ function Get-GitPath {
     $path
 }
 
+function Get-SourcePushUrl {
+    param([string]$Git, [string]$Source)
+    $urls = @(& $Git -C $Source remote get-url --push --all origin)
+    if ($LASTEXITCODE -ne 0 -or $urls.Count -ne 1 -or
+        $urls[0] -cnotmatch '^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+\.git$' -or
+        $urls[0] -ieq 'https://github.com/openscad/openscad.git') {
+        throw 'Publication requires a single HTTPS GitHub origin other than upstream OpenSCAD.'
+    }
+    $urls[0]
+}
+
 function Get-OpenSCADProcesses {
     @(Get-Process -Name 'openscad' -ErrorAction SilentlyContinue)
+}
+
+function Write-OpenSCADProcessEvent {
+    param([string]$Directory, [string]$Stage, [object[]]$Processes)
+    $metadataError = $null
+    try {
+        $metadata = @(Get-CimInstance Win32_Process `
+            -Filter "Name='openscad.exe' OR Name='openscad.com'" -ErrorAction Stop)
+    }
+    catch {
+        $metadata = @()
+        $metadataError = $_.Exception.Message
+    }
+    $details = @($Processes | ForEach-Object {
+        $process = $_
+        $match = @($metadata | Where-Object { $_.ProcessId -eq $process.Id } | Select-Object -First 1)
+        if ($match.Count) {
+            [ordered]@{
+                pid = $process.Id; parent_pid = $match[0].ParentProcessId
+                executable_path = $match[0].ExecutablePath; command_line = $match[0].CommandLine
+                started_at = $match[0].CreationDate; session_id = $match[0].SessionId
+                metadata_status = $(if ($null -eq $match[0].ExecutablePath -or
+                    $null -eq $match[0].CommandLine) { 'partially_unavailable' } else { 'available' })
+            }
+        }
+        else {
+            [ordered]@{pid = $process.Id; metadata_status = 'unavailable'}
+        }
+    })
+    Write-UpdaterEvent $Directory 'skipped_running' @{
+        stage = $Stage; processes = $details; metadata_error = $metadataError
+    }
 }
 
 function Assert-Arm64 {
@@ -179,8 +222,45 @@ function Copy-BuildConsole {
     Copy-Item -LiteralPath $console -Destination (Join-Path $Build 'openscad.com')
 }
 
+function New-NightlyCandidate {
+    param([string]$Git, [string]$Source, [string]$Checkout, [string]$Commit, [string]$PushUrl, [string]$Log)
+    Invoke-Checked $Git @('-c', 'core.longpaths=true', 'clone', '--shared', '--no-checkout', '--', $Source, $Checkout) $Log
+    Invoke-Checked $Git @('-C', $Checkout, 'fetch', '--no-tags', $PushUrl, 'refs/heads/windows-arm64') $Log
+    Invoke-Checked $Git @('-C', $Checkout, 'checkout', '--detach', 'FETCH_HEAD') $Log
+    $name = & $Git -C $Source config user.name
+    if ($LASTEXITCODE -ne 0 -or -not $name) { throw 'Git user.name is required to create the ARM64 candidate.' }
+    $email = & $Git -C $Source config user.email
+    if ($LASTEXITCODE -ne 0 -or -not $email) { throw 'Git user.email is required to create the ARM64 candidate.' }
+    $identity = @('-c', "user.name=$name", '-c', "user.email=$email")
+    Invoke-Checked $Git (@('-C', $Checkout) + $identity + @('merge', '--no-ff', '--no-commit', $Commit)) $Log
+
+    $manifold = & $Git -C $Checkout rev-parse ':submodules/manifold'
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the candidate Manifold submodule.' }
+    if ($manifold -ceq 'ea1edffdc6f1e1584613d0ddfe5d1708bc952452') {
+        $upstreamManifold = & $Git -C $Checkout rev-parse "${Commit}:submodules/manifold"
+        if ($LASTEXITCODE -ne 0 -or $upstreamManifold -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Could not resolve the upstream Manifold submodule.'
+        }
+        Invoke-Checked $Git @('-C', $Checkout, 'update-index', '--cacheinfo',
+            "160000,$upstreamManifold,submodules/manifold") $Log
+    }
+    Apply-BuildPatch $Git $Checkout (Join-Path $PSScriptRoot 'patches\printutils.patch') $Log
+    Invoke-Checked $Git @('-C', $Checkout, 'add', '--', 'src/utils/printutils.h') $Log
+    & $Git -C $Checkout diff --cached --quiet
+    $changed = $LASTEXITCODE
+    if ($changed -gt 1) { throw 'Could not inspect candidate changes.' }
+    & $Git -C $Checkout rev-parse --verify -q MERGE_HEAD 2>$null | Out-Null
+    $merging = $LASTEXITCODE -eq 0
+    if ($changed -eq 1 -or $merging) {
+        $message = "Update Windows ARM64 nightly source $($Commit.Substring(0, 12))"
+        $body = "Upstream: $Commit`n`nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+        Invoke-Checked $Git (@('-C', $Checkout) + $identity + @('commit', '-m', $message, '-m', $body)) $Log
+    }
+    Resolve-Commit $Git $Checkout 'HEAD'
+}
+
 function Build-Nightly {
-    param([string]$Git, [string]$Source, [string]$Directory, [string]$Commit, [string]$Version)
+    param([string]$Git, [string]$Source, [string]$Directory, [string]$Commit, [string]$Version, [string]$PushUrl)
     $id = [datetime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
     $run = Join-Path $Directory "runs\$id"
     $checkout = Join-Path $run 'source'
@@ -190,23 +270,25 @@ function Build-Nightly {
     New-Item -ItemType Directory -Path $run -Force | Out-Null
     $oldPath = $env:PATH
     $oldSystem = $env:MSYSTEM
+    $oldPrompt = $env:GIT_TERMINAL_PROMPT
+    $oldInteractive = $env:GCM_INTERACTIVE
     try {
         $env:PATH = "C:\msys64\clangarm64\bin;C:\msys64\usr\bin;$([IO.Path]::GetDirectoryName($Git));$oldPath"
         $env:MSYSTEM = 'CLANGARM64'
+        $env:GIT_TERMINAL_PROMPT = '0'
+        $env:GCM_INTERACTIVE = 'Never'
         $cmake = 'C:\msys64\clangarm64\bin\cmake.exe'
         $ctest = 'C:\msys64\clangarm64\bin\ctest.exe'
         foreach ($tool in @($cmake, $ctest, 'C:\msys64\clangarm64\bin\ninja.exe')) {
             if (-not (Test-Path -LiteralPath $tool)) { throw "Required ARM64 build tool not found: $tool" }
         }
         Assert-Arm64 'C:\msys64\clangarm64\bin\Qt6Core.dll'
-        Invoke-Checked $Git @('-c', 'core.longpaths=true', 'clone', '--shared', '--no-checkout', '--', $Source, $checkout) $log
-        Invoke-Checked $Git @('-C', $checkout, 'checkout', '--detach', $Commit) $log
+        $candidate = New-NightlyCandidate $Git $Source $checkout $Commit $PushUrl $log
         Invoke-Checked $Git @('-C', $checkout, 'submodule', 'update', '--init', '--recursive', '--jobs', '4') $log
-        Apply-BuildPatch $Git $checkout (Join-Path $PSScriptRoot 'patches\printutils.patch') $log
-        Apply-BuildPatch $Git (Join-Path $checkout 'submodules\Clipper2') (Join-Path $PSScriptRoot 'patches\clipper2.patch') $log
-        Apply-BuildPatch $Git (Join-Path $checkout 'submodules\manifold') (Join-Path $PSScriptRoot 'patches\manifold.patch') $log
+        Apply-BuildPatch $Git (Join-Path $checkout 'submodules\Clipper2') (Join-Path $checkout 'scripts\windows-arm64-clipper2.patch') $log
+        Apply-BuildPatch $Git (Join-Path $checkout 'submodules\manifold') (Join-Path $checkout 'scripts\windows-arm64-manifold.patch') $log
         Invoke-Checked $cmake @('-S', $checkout, '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
-            '-DEXPERIMENTAL=ON', '-DSNAPSHOT=ON', "-DOPENSCAD_VERSION=$Version", "-DOPENSCAD_COMMIT=$Commit") $log
+            '-DEXPERIMENTAL=ON', '-DSNAPSHOT=ON', "-DOPENSCAD_VERSION=$Version", "-DOPENSCAD_COMMIT=$candidate") $log
         Invoke-Checked $cmake @('--build', $build, '--parallel', '6') $log
         Copy-BuildConsole $build
         foreach ($test in @('render-cgal_cube-tests', 'render-manifold_cube-tests', 'render-stl_cube10', 'validatestl_binary_solid')) {
@@ -220,11 +302,13 @@ function Build-Nightly {
         if ($LASTEXITCODE -ne 0 -or $result -notmatch ('OpenSCAD version ' + [regex]::Escape($Version))) {
             throw 'Built application did not report the expected nightly version.'
         }
-        [pscustomobject]@{path = $output; log = $log; run = $run}
+        [pscustomobject]@{path = $output; log = $log; run = $run; checkout = $checkout; commit = $candidate}
     }
     finally {
         $env:PATH = $oldPath
         $env:MSYSTEM = $oldSystem
+        $env:GIT_TERMINAL_PROMPT = $oldPrompt
+        $env:GCM_INTERACTIVE = $oldInteractive
     }
 }
 
@@ -280,7 +364,11 @@ function Install-Nightly {
     $backup = Join-Path $parent "OpenSCAD Nightly ARM64.backup-$id"
     $failed = Join-Path $parent "OpenSCAD Nightly ARM64.failed-$id"
     $latch = Join-Path $Directory 'needs-attention.json'
-    if (@(Get-OpenSCADProcesses).Count) { throw 'OpenSCAD is running; installation cancelled.' }
+    $processes = @(Get-OpenSCADProcesses)
+    if ($processes.Count) {
+        Write-OpenSCADProcessEvent $Directory 'before_install' $processes
+        throw 'OpenSCAD is running; installation cancelled.'
+    }
     $manifest = Get-InstallManifest $Build
     New-Item -ItemType Directory -Path $staging | Out-Null
     foreach ($item in (Get-ChildItem -LiteralPath $Build -Force)) {
@@ -294,7 +382,11 @@ function Install-Nightly {
     if ((Get-FileHash -LiteralPath $newExe).Hash -cne $State.executable_sha256) {
         throw 'Staged executable does not match the validated build.'
     }
-    if (@(Get-OpenSCADProcesses).Count) { throw 'OpenSCAD opened during staging; installation cancelled.' }
+    $processes = @(Get-OpenSCADProcesses)
+    if ($processes.Count) {
+        Write-OpenSCADProcessEvent $Directory 'after_staging' $processes
+        throw 'OpenSCAD opened during staging; installation cancelled.'
+    }
     if ((Get-FileHash -LiteralPath (Join-Path $Install 'openscad.exe')).Hash -cne $ExpectedInstalledHash) {
         throw 'Installed executable changed during the build; installation cancelled.'
     }
@@ -381,35 +473,29 @@ function Update-OpenSCADDesktopShortcut {
     }
 }
 
-function Publish-InstalledSource {
-    param([string]$Git, [string]$Source, [string]$Directory, $State)
-    # Initialization can adopt a manual build; only updater-validated installs are published.
-    if (-not $State.PSObject.Properties['build_log'] -or -not $State.build_log) { return }
-    if ($State.version -cnotmatch '^\d{4}\.\d{2}\.\d{2}$' -or
-        $State.upstream_commit -cnotmatch '^[0-9a-f]{40}$') {
-        throw 'Invalid installed version or source commit for GitHub publication.'
+function Publish-TestedSource {
+    param([string]$Git, [string]$PushUrl, [string]$Directory, $Built, [string]$Version, [string]$Upstream)
+    if ($Version -cnotmatch '^\d{4}\.\d{2}\.\d{2}$' -or
+        $Built.commit -cnotmatch '^[0-9a-f]{40}$' -or $Upstream -cnotmatch '^[0-9a-f]{40}$') {
+        throw 'Invalid tested version or source commit for GitHub publication.'
     }
-    $urls = @(& $Git -C $Source remote get-url --push --all origin)
-    if ($LASTEXITCODE -ne 0 -or $urls.Count -ne 1 -or
-        $urls[0] -cnotmatch '^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+\.git$' -or
-        $urls[0] -ieq 'https://github.com/openscad/openscad.git') {
-        throw 'Publication requires a single HTTPS GitHub origin other than upstream OpenSCAD.'
+    if ((Resolve-Commit $Git $Built.checkout 'HEAD') -cne $Built.commit -or
+        -not (Test-CommitAncestor $Git $Built.checkout $Upstream $Built.commit)) {
+        throw 'Tested source checkout no longer matches the candidate commit.'
     }
-    $commit = $State.upstream_commit
-    $tag = "windows-arm64-$($State.version)-$($commit.Substring(0, 12))"
+    $commit = $Built.commit
+    $tag = "windows-arm64-build-$Version-$($commit.Substring(0, 12))"
     $previousPrompt = $env:GIT_TERMINAL_PROMPT
     $previousInteractive = $env:GCM_INTERACTIVE
     try {
         $env:GIT_TERMINAL_PROMPT = '0'
         $env:GCM_INTERACTIVE = 'Never'
-        $output = & $Git -C $Source push --porcelain --no-follow-tags --recurse-submodules=no `
-            $urls[0] "${commit}:refs/tags/$tag" 2>&1
+        $output = & $Git -C $Built.checkout push --atomic --porcelain --no-follow-tags --recurse-submodules=no `
+            $PushUrl "${commit}:refs/heads/windows-arm64" "${commit}:refs/tags/$tag" 2>&1
         if ($LASTEXITCODE -ne 0) {
-            throw "Could not publish installed source tag $tag. The local installation remains in place; a later run will retry. $($output -join ' ')"
+            throw "Could not publish tested ARM64 source; installation was not attempted. $($output -join ' ')"
         }
-        if (@($output | Where-Object { "$_" -match '^\*\s' }).Count) {
-            Write-UpdaterEvent $Directory 'source_published' @{tag = $tag; commit = $commit}
-        }
+        Write-UpdaterEvent $Directory 'source_published' @{tag = $tag; commit = $commit; upstream_commit = $Upstream}
     }
     finally {
         $env:GIT_TERMINAL_PROMPT = $previousPrompt
@@ -441,8 +527,9 @@ function Invoke-OpenSCADUpdate {
         if ((Get-FileHash -LiteralPath $installed).Hash -cne $state.executable_sha256) {
             throw 'Installed executable differs from recorded state; refusing to replace it.'
         }
-        if (@(Get-OpenSCADProcesses).Count) {
-            Write-UpdaterEvent $Directory 'skipped_running' 'OpenSCAD is open.'
+        $processes = @(Get-OpenSCADProcesses)
+        if ($processes.Count) {
+            Write-OpenSCADProcessEvent $Directory 'before_check' $processes
             Add-UpdaterNotice $Directory 'OpenSCAD nightly update skipped because OpenSCAD is open. It was not closed.'
             return
         }
@@ -462,10 +549,11 @@ function Invoke-OpenSCADUpdate {
         if (-not (Test-CommitAncestor $git $Source $current $target)) {
             throw 'Published nightly is not a descendant of the installed source; refusing a downgrade or rewrite.'
         }
-        if ($target -ceq $current -and -not $ValidateOnly) {
+        $hasCandidate = $state.PSObject.Properties['source_commit'] -and
+            $state.source_commit -cmatch '^[0-9a-f]{40}$'
+        if ($target -ceq $current -and $hasCandidate -and -not $ValidateOnly) {
             if (-not $CheckOnly) {
                 Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source
-                if ($PublishSource) { Publish-InstalledSource $git $Source $Directory $state }
             }
             Write-UpdaterEvent $Directory 'up_to_date' @{version = $state.version; commit = $current}
             if ($CheckOnly) { Write-Output "Up to date: $($state.version) ($current)" }
@@ -476,29 +564,24 @@ function Invoke-OpenSCADUpdate {
             Write-Output "Update available: $($nightly.version) ($target)"
             return
         }
-        if ($PublishSource -and -not $ValidateOnly) {
-            # Retry the previous install before it can be superseded in state.json.
-            Publish-InstalledSource $git $Source $Directory $state
-        }
-        $built = Build-Nightly $git $Source $Directory $target $nightly.version
+        $pushUrl = Get-SourcePushUrl $git $Source
+        $built = Build-Nightly $git $Source $Directory $target $nightly.version $pushUrl
         if ($ValidateOnly) {
             Write-UpdaterEvent $Directory 'validation_passed' @{version = $nightly.version; commit = $target; log = $built.log}
             Write-Output "Validation passed: $($built.log)"
             return
         }
         $record = [ordered]@{
-            upstream_commit = $target; version = $nightly.version
+            upstream_commit = $target; source_commit = $built.commit; version = $nightly.version
             executable_sha256 = (Get-FileHash -LiteralPath (Join-Path $built.path 'openscad.exe')).Hash
             installed_at = [datetime]::UtcNow.ToString('o'); build_log = $built.log
         }
         Assert-Arm64 'C:\msys64\clangarm64\bin\Qt6Core.dll'
+        Publish-TestedSource $git $pushUrl $Directory $built $nightly.version $target
         $backup = Install-Nightly $built.path $Install $Directory $record $state.executable_sha256
         Write-UpdaterEvent $Directory 'installed' @{version = $nightly.version; commit = $target; backup = $backup}
         try { Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source }
         catch { throw "OpenSCAD installed successfully, but the desktop shortcut update failed: $($_.Exception.Message)" }
-        if ($PublishSource) {
-            Publish-InstalledSource $git $Source $Directory ([pscustomobject]$record)
-        }
         Add-UpdaterNotice $Directory "OpenSCAD ARM64 updated to $($nightly.version). The previous installation is retained at $backup."
     }
     catch {

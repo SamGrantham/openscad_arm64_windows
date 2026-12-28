@@ -1,9 +1,10 @@
 # OpenSCAD Nightly ARM64 updater
 
 This Windows updater checks the latest **published Windows nightly**, identifies
-its upstream commit, builds that commit locally for ARM64, runs validation, and
-replaces the per-user ARM64 build only after all steps pass. It never removes
-the separate x64 or stable OpenSCAD installations.
+its upstream commit, merges it into the GitHub ARM64 branch in an isolated
+checkout, builds and validates the candidate, then publishes that exact commit
+before replacing the per-user ARM64 build. It never removes the separate x64
+or stable OpenSCAD installations.
 
 The checker reads the revision embedded in OpenSCAD's published x64 ZIP without
 executing it. It verifies the ZIP against OpenSCAD's SHA-256 file, but the
@@ -11,12 +12,14 @@ checksum and ZIP come from the same server; this is not independent signature
 verification. Source is fetched from OpenSCAD's GitHub repository. The nightly
 revision must be on upstream master and descend from the installed revision;
 rewrites, ambiguous revisions, changed patch contexts, and missing tests stop
-the update. The three local patches adapt the upstream source for MSYS2 ARM64;
-the build is not byte-identical to the upstream x64 nightly.
+the update. The ARM64 branch contains the compatibility changes and submodule
+patches needed for MSYS2 ARM64; the build is not byte-identical to the
+upstream x64 nightly.
 
 The existing source checkout only receives an upstream fetch; its branch,
 working tree, and locally modified submodules are not changed. The updater
-builds in an isolated checkout, applies the patches, and runs these tests:
+builds the merged candidate in an isolated checkout, applies its tracked
+submodule patches, and runs these tests:
 `render-cgal_cube-tests`, `render-manifold_cube-tests`, `render-stl_cube10`, and
 `validatestl_binary_solid`. It also verifies the PE machine is ARM64, checks
 the reported version, and hashes every file copied into the installation.
@@ -63,6 +66,7 @@ take several hours on a first build; the configured limit is eight hours.
 pwsh -NoProfile -File .\Update-OpenSCADNightly.ps1 -CheckOnly
 pwsh -NoProfile -File .\Update-OpenSCADNightly.ps1
 pwsh -NoProfile -File .\Test-Nightly.ps1
+pwsh -NoProfile -File .\Test-Candidate.ps1
 pwsh -NoProfile -File .\Test-Updater.ps1
 pwsh -NoProfile -File .\Test-Registration.ps1
 ```
@@ -73,19 +77,23 @@ nightly metadata and upstream refs, but does not build or install.
 
 ## GitHub source tracking
 
-Opt in with `-PublishSource` on the registration command (including when
-re-registering), or on a normal manual update. The task uses the source
-checkout's GitHub `origin` and the current user's existing Git credentials,
-without prompting. After installation and the shortcut update, it pushes an
-immutable `windows-arm64-YYYY.MM.DD-<12-character-commit>` tag pointing to the
-exact upstream source revision. The ARM64 build also applies the patches in
-`patches`; the tag itself is upstream source, not the patched working tree or
-a downloadable binary. Existing tags are never force-updated.
+Normal updates require the source checkout's GitHub `origin`, Git author
+identity, and existing noninteractive Git credentials. After a successful
+build and validation, the updater atomically pushes the tested candidate to
+`windows-arm64` and creates an immutable
+`windows-arm64-build-YYYY.MM.DD-<12-character-commit>` tag. It then installs
+the build and updates the shortcut. Publication uses a normal fast-forward
+push; a concurrent branch update, merge conflict, or push failure stops the
+installation. `-PublishSource` is retained for existing task configurations;
+publication is required for all normal updates.
 
-The next normal run retries publication for the installed version, even when
-there is no update, and must publish it before replacing it with a newer build.
-Publication failure is reported without undoing the installation. Check-only,
-validation-only and manually initialized builds are not published.
+The tag and branch contain the ARM64 source and the submodule patch files, not
+the executable. Submodule patches must be applied as described in the branch's
+build instructions. If installation fails after publication, the tested commit
+remains on GitHub and the previous local installation remains in place. A later
+run rebuilds and retries. Existing installations without a recorded ARM64
+candidate commit are rebuilt and published once even if the nightly is unchanged.
+Check-only, validation-only and manually initialized builds are not published.
 
 ## Recovery
 
@@ -102,6 +110,12 @@ future installs after an interrupted switch or a failure during switching.
 Close OpenSCAD, inspect the latch and recorded paths, restore the intended
 installation and matching `state.json`, and remove the latch only after
 resolving the problem. No automatic cleanup or blind restore is performed.
+
+When an OpenSCAD process blocks an update, `skipped_running` events record the
+detection stage, process ID, parent ID, start time, session, executable path,
+and command line when Windows provides them. A process may exit or deny access
+before its details can be read; unavailable details are noted. Logs may contain
+private document paths or command-line arguments; review them before sharing.
 
 ```powershell
 Disable-ScheduledTask -TaskName 'OpenSCAD Nightly ARM64 Update'

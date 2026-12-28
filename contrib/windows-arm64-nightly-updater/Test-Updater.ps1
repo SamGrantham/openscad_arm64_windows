@@ -15,7 +15,25 @@ function Assert-Throws {
 }
 
 function Get-OpenSCADProcesses {
-    if ($script:running) { [pscustomobject]@{Id = 123} }
+    if ($script:running -or $script:processChecksUntilRunning-- -eq 1) {
+        [pscustomobject]@{Id = 123}
+    }
+}
+
+function Get-CimInstance {
+    param($ClassName, $Filter)
+    if ($script:metadataFails) { throw 'Diagnostic query failed' }
+    if ($script:metadataPresent) {
+        [pscustomobject]@{
+            ProcessId = 123; ParentProcessId = 42; ExecutablePath = 'C:\test\openscad.exe'
+            CommandLine = 'openscad.exe --version'; CreationDate = [datetime]'2026-12-28T11:00:00'
+            SessionId = 1
+        }
+        [pscustomobject]@{
+            ProcessId = 124; ParentProcessId = 43; ExecutablePath = $null
+            CommandLine = $null; CreationDate = $null; SessionId = 1
+        }
+    }
 }
 
 function Get-OpenSCADDesktop {
@@ -37,6 +55,9 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('OpenSCADUpdater-test-' + [guid]::
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
     $script:running = $false
+    $script:processChecksUntilRunning = 0
+    $script:metadataFails = $false
+    $script:metadataPresent = $true
     $programs = Join-Path $root 'Programs'
     $blocker = Join-Path $root 'not-a-directory'
     [IO.File]::WriteAllText($blocker, 'file')
@@ -49,6 +70,10 @@ try {
     $state = Join-Path $root 'state'
     $script:desktop = Join-Path $root 'desktop'
     New-Item -ItemType Directory -Path $install, $build, $state, $script:desktop -Force | Out-Null
+    Write-OpenSCADProcessEvent $state 'test' @([pscustomobject]@{Id = 123}, [pscustomobject]@{Id = 124})
+    $event = Get-Content -LiteralPath (Join-Path $state 'updater.jsonl') -Tail 1 | ConvertFrom-Json
+    Assert-Test ($event.details.processes.Count -eq 2 -and
+        $event.details.processes[1].metadata_status -ceq 'partially_unavailable') 'Multiple processes and restricted metadata are recorded'
     Assert-Throws { Copy-BuildConsole $build } 'console launcher not found'
     New-Item -ItemType Directory -Path (Join-Path $build 'winconsole') | Out-Null
     [IO.File]::WriteAllText((Join-Path $build 'winconsole\openscad.com'), 'test console')
@@ -65,6 +90,7 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $install 'openscad.exe'), $bytes)
     $record = [ordered]@{
         upstream_commit = ('a' * 40); version = '2026.12.26'
+        source_commit = ('c' * 40)
         executable_sha256 = (Get-FileHash $exe).Hash
     }
     Assert-Throws { Assert-InstallLayout $build } 'resource directory is missing'
@@ -79,8 +105,22 @@ try {
 
     $script:running = $true
     Assert-Throws { Install-Nightly $build $install $state $record $record.executable_sha256 } 'running'
+    $event = Get-Content -LiteralPath (Join-Path $state 'updater.jsonl') -Tail 1 | ConvertFrom-Json
+    Assert-Test ($event.event -ceq 'skipped_running' -and $event.details.stage -ceq 'before_install' -and
+        $event.details.processes[0].pid -eq 123 -and $event.details.processes[0].parent_pid -eq 42 -and
+        $event.details.processes[0].executable_path -ceq 'C:\test\openscad.exe' -and
+        $event.details.processes[0].command_line -ceq 'openscad.exe --version' -and
+        $event.details.processes[0].metadata_status -ceq 'available') 'Install block logs process metadata'
     Assert-Test (Test-Path (Join-Path $install 'previous.txt')) 'Running application leaves installation unchanged'
     $script:running = $false
+    $script:processChecksUntilRunning = 2
+    $script:metadataPresent = $false
+    Assert-Throws { Install-Nightly $build $install $state $record $record.executable_sha256 } 'during staging'
+    $event = Get-Content -LiteralPath (Join-Path $state 'updater.jsonl') -Tail 1 | ConvertFrom-Json
+    Assert-Test ($event.details.stage -ceq 'after_staging' -and $event.details.processes[0].pid -eq 123 -and
+        $event.details.processes[0].metadata_status -ceq 'unavailable') 'Exited process retains PID and stage'
+    Assert-Test (Test-Path (Join-Path $install 'previous.txt')) 'Process during staging prevents replacement'
+    $script:metadataPresent = $true
     Assert-Throws { Install-Nightly $build $install $state $record ('0' * 64) } 'changed during the build'
     Assert-Test (Test-Path (Join-Path $install 'previous.txt')) 'Changed application leaves installation unchanged'
     $backup = Install-Nightly $build $install $state $record $record.executable_sha256
@@ -134,9 +174,15 @@ try {
     Remove-Item -LiteralPath (Join-Path $state 'needs-attention.json')
 
     $script:running = $true
+    $script:metadataFails = $true
     function Get-OpenSCADNightly { throw 'Network should not be called while OpenSCAD runs' }
     Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
     Assert-Test (Test-Path (Join-Path $state 'notices.json')) 'Running application queues notice'
+    $event = Get-Content -LiteralPath (Join-Path $state 'updater.jsonl') -Tail 1 | ConvertFrom-Json
+    Assert-Test ($event.event -ceq 'skipped_running' -and $event.details.stage -ceq 'before_check' -and
+        $event.details.processes[0].pid -eq 123 -and $event.details.processes[0].metadata_status -ceq 'unavailable' -and
+        $event.details.metadata_error -match 'Diagnostic query failed') 'Metadata query failure is logged and still blocks update'
+    $script:metadataFails = $false
     $script:running = $false
     [IO.File]::AppendAllText((Join-Path $install 'openscad.exe'), 'changed')
     Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install } 'differs from recorded state'
@@ -177,20 +223,51 @@ exit /b 0
     Assert-Test ($script:builds -eq 0) 'Rejected source does not build'
     $script:allowAncestry = $true
     function Assert-Arm64 {}
+    $script:steps = [Collections.Generic.List[string]]::new()
+    $script:rejectPublication = $false
     function Build-Nightly {
         $script:builds++
-        [pscustomobject]@{path = $build; log = (Join-Path $root 'build.log')}
+        $script:steps.Add('build')
+        [pscustomobject]@{path = $build; log = (Join-Path $root 'build.log'); commit = ('d' * 40); checkout = $root}
     }
+    function Publish-TestedSource {
+        param($Git, $PushUrl, $Directory, $Built, $Version, $Upstream)
+        $script:steps.Add('publish')
+        if ($script:rejectPublication) { throw 'Injected publication failure' }
+        Assert-Test ($Built.commit -ceq ('d' * 40) -and $Upstream -ceq $script:target) 'Publishes tested candidate'
+    }
+    $script:originalInstall = (Get-Command Install-Nightly).ScriptBlock
+    function Install-Nightly {
+        param($Build, $Install, $Directory, $State, $ExpectedInstalledHash)
+        $script:steps.Add('install')
+        & $script:originalInstall $Build $Install $Directory $State $ExpectedInstalledHash
+    }
+    $script:originalShortcut = (Get-Command Update-OpenSCADDesktopShortcut).ScriptBlock
+    function Update-OpenSCADDesktopShortcut {
+        param($Desktop, $Install, $Source)
+        $script:steps.Add('shortcut')
+        & $script:originalShortcut $Desktop $Install $Source
+    }
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -ValidateOnly
+    Assert-Test (($script:steps -join ',') -ceq 'build') 'Validation does not publish or install'
+    $script:steps.Clear()
+    $script:rejectPublication = $true
+    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install } 'Injected publication failure'
+    Assert-Test (($script:steps -join ',') -ceq 'build,publish') 'Failed publication prevents installation and shortcut changes'
+    $installedState = Get-Content -LiteralPath (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
+    Assert-Test ($installedState.upstream_commit -ceq ('a' * 40)) 'Failed publication preserves installed state'
+    $script:rejectPublication = $false
+    $script:steps.Clear()
     Use-TestShortcut $shortcutPath {
         param($shortcut)
         $shortcut.TargetPath = Join-Path $root 'another-app.exe'
         $shortcut.Save()
     }
     Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource } 'installed successfully.*shortcut update failed.*another application'
-    $published = Join-Path $root 'published.txt'
-    Assert-Test (-not (Test-Path $published)) 'Source is not pushed before shortcut finalization'
+    Assert-Test (($script:steps -join ',') -ceq 'build,publish,install,shortcut') 'Validated source is published before installation and shortcut'
     $installedState = Get-Content -LiteralPath (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
     Assert-Test ($installedState.upstream_commit -ceq $script:target) 'Shortcut failure does not roll back a completed installation'
+    Assert-Test ($installedState.source_commit -ceq ('d' * 40)) 'Installed state records tested candidate commit'
     Assert-Test (-not (Test-Path (Join-Path $state 'needs-attention.json'))) 'Shortcut failure does not leave an installation latch'
     $events = @(Get-Content -LiteralPath (Join-Path $state 'updater.jsonl') | ConvertFrom-Json)
     Assert-Test (@($events | Where-Object event -eq 'installed').Count -eq 1) 'Completed installation is recorded before shortcut failure'
@@ -199,18 +276,11 @@ exit /b 0
         $shortcut.TargetPath = Join-Path $root 'scripts\run-windows-arm64.cmd'
         $shortcut.Save()
     }
+    $script:steps.Clear()
     Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly -PublishSource
-    Assert-Test (-not (Test-Path $published)) 'Check-only never publishes installed source'
-    $rejectPush = Join-Path $root 'reject-push'
-    New-Item -ItemType File -Path $rejectPush | Out-Null
-    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource } 'local installation remains in place'
-    Assert-Test (-not (Test-Path (Join-Path $state 'needs-attention.json'))) 'Publication failure does not latch installation'
-    Remove-Item -LiteralPath $rejectPush
+    Assert-Test ($script:steps.Count -eq 0) 'Check-only does not build, publish, install, or change the shortcut'
     Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource
-    $pushes = @(Get-Content -LiteralPath $published)
-    $expectedPush = "https://github.com/example/openscad.git $($script:target):refs/tags/windows-arm64-2026.12.27-bbbbbbbbbbbb"
-    Assert-Test ($pushes.Count -eq 2 -and $pushes[0] -ceq $expectedPush -and $pushes[1] -ceq $expectedPush) "Retry pushes only the installed source tag: $($pushes -join '; ')"
-    Assert-Test ($script:builds -eq 1) 'Publication retry does not rebuild'
+    Assert-Test (($script:steps -join ',') -ceq 'shortcut') 'Up-to-date run only repairs shortcut'
     Use-TestShortcut $shortcutPath {
         param($shortcut)
         Assert-Test ($shortcut.TargetPath -ieq (Join-Path $install 'run-openscad-arm64.cmd')) 'Next up-to-date run retries shortcut update'
