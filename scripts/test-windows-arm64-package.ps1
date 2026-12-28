@@ -92,10 +92,13 @@ $gui = Start-Process -FilePath (Join-Path $package 'openscad.exe') -ArgumentList
 try {
     Start-Sleep -Seconds 10
     if ($gui.HasExited) { throw "Packaged GUI exited during startup: $($gui.ExitCode)" }
-    $plugins = Get-Content -LiteralPath $guiError -Raw
-    if ($plugins -notmatch '(loaded library|successfully loaded).*qoffscreen') {
-        throw 'Packaged GUI did not load its bundled Qt offscreen platform plugin.'
+    $loadedModules = @($gui.Modules | ForEach-Object { $_.FileName })
+    foreach ($requiredModule in 'Qt6Core.dll', 'plugins\platforms\qoffscreen.dll') {
+        if ($loadedModules -inotcontains (Join-Path $package $requiredModule)) {
+            throw "Packaged GUI did not load its bundled runtime: $requiredModule"
+        }
     }
+    $loadedModules | Set-Content -LiteralPath (Join-Path $logDirectory 'gui-loaded-modules.txt') -Encoding utf8
 }
 finally {
     if (-not $gui.HasExited) { Stop-Process -Id $gui.Id -Force }
