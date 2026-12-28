@@ -209,12 +209,12 @@ exit /b 0
     function Resolve-Commit { param($Git, $Directory, $Commit) $Commit }
     function Test-CommitAncestor { $script:allowAncestry }
     function Build-Nightly { $script:builds++; throw 'Build must not run in these cases' }
-    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly -BuildLocally
     Assert-Test ($script:builds -eq 0) 'Check-only does not build'
     $script:target = 'a' * 40
-    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly -BuildLocally
     Assert-Test (-not (Test-Path -LiteralPath $shortcutPath)) 'Check-only does not create a shortcut'
-    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -BuildLocally
     Assert-Test ($script:builds -eq 0) 'Same upstream commit does not build'
     Assert-Test (Test-Path -LiteralPath $shortcutPath) 'Up-to-date run repairs missing desktop shortcut'
     $script:target = 'b' * 40
@@ -248,11 +248,11 @@ exit /b 0
         $script:steps.Add('shortcut')
         & $script:originalShortcut $Desktop $Install $Source
     }
-    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -ValidateOnly
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -ValidateOnly -BuildLocally
     Assert-Test (($script:steps -join ',') -ceq 'build') 'Validation does not publish or install'
     $script:steps.Clear()
     $script:rejectPublication = $true
-    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install } 'Injected publication failure'
+    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -BuildLocally } 'Injected publication failure'
     Assert-Test (($script:steps -join ',') -ceq 'build,publish') 'Failed publication prevents installation and shortcut changes'
     $installedState = Get-Content -LiteralPath (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
     Assert-Test ($installedState.upstream_commit -ceq ('a' * 40)) 'Failed publication preserves installed state'
@@ -263,7 +263,7 @@ exit /b 0
         $shortcut.TargetPath = Join-Path $root 'another-app.exe'
         $shortcut.Save()
     }
-    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource } 'installed successfully.*shortcut update failed.*another application'
+    Assert-Throws { Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource -BuildLocally } 'installed successfully.*shortcut update failed.*another application'
     Assert-Test (($script:steps -join ',') -ceq 'build,publish,install,shortcut') 'Validated source is published before installation and shortcut'
     $installedState = Get-Content -LiteralPath (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
     Assert-Test ($installedState.upstream_commit -ceq $script:target) 'Shortcut failure does not roll back a completed installation'
@@ -277,14 +277,41 @@ exit /b 0
         $shortcut.Save()
     }
     $script:steps.Clear()
-    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly -PublishSource
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly -PublishSource -BuildLocally
     Assert-Test ($script:steps.Count -eq 0) 'Check-only does not build, publish, install, or change the shortcut'
-    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -PublishSource -BuildLocally
     Assert-Test (($script:steps -join ',') -ceq 'shortcut') 'Up-to-date run only repairs shortcut'
     Use-TestShortcut $shortcutPath {
         param($shortcut)
         Assert-Test ($shortcut.TargetPath -ieq (Join-Path $install 'run-openscad-arm64.cmd')) 'Next up-to-date run retries shortcut update'
     }
+    $script:steps.Clear()
+    $script:releaseReady = $false
+    function Get-OpenSCADARM64Release {
+        if ($script:releaseReady) {
+            [pscustomobject]@{metadata = [pscustomobject]@{source_commit = ('e' * 40); archive_sha256 = ('f' * 64)};
+                url = 'https://github.com/example/openscad/releases/tag/test'}
+        }
+    }
+    function Receive-OpenSCADARM64Release {
+        $script:steps.Add('download')
+        [pscustomobject]@{path = $build; commit = ('e' * 40); url = 'https://github.com/example/openscad/releases/tag/test'}
+    }
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
+    Assert-Test ($script:steps.Count -eq 0) 'Missing validated release does not build, install, or update shortcut'
+    $script:releaseReady = $true
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -CheckOnly
+    Assert-Test ($script:steps.Count -eq 0) 'Download check-only does not download or install'
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install -ValidateOnly
+    Assert-Test (($script:steps -join ',') -ceq 'download') 'Download validation does not install'
+    $script:steps.Clear()
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
+    Assert-Test (($script:steps -join ',') -ceq 'download,install,shortcut') 'Download mode installs verified package and updates shortcut last'
+    $installedState = Get-Content -LiteralPath (Join-Path $state 'state.json') -Raw | ConvertFrom-Json
+    Assert-Test ($installedState.distribution -ceq 'github' -and $installedState.source_commit -ceq ('e' * 40)) 'Downloaded candidate provenance is recorded'
+    $script:steps.Clear()
+    Invoke-OpenSCADUpdate -Source $root -Directory $state -Install $install
+    Assert-Test (($script:steps -join ',') -ceq 'shortcut') 'Current downloaded release does not download again'
     Write-Host 'PASS: updater checks, install, rollback, safety latch, process and tamper checks'
 }
 finally {

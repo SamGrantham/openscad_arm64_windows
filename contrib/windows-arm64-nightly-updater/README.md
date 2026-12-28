@@ -1,10 +1,11 @@
 # OpenSCAD Nightly ARM64 updater
 
 This Windows updater checks the latest **published Windows nightly**, identifies
-its upstream commit, merges it into the GitHub ARM64 branch in an isolated
-checkout, builds and validates the candidate, then publishes that exact commit
-before replacing the per-user ARM64 build. It never removes the separate x64
-or stable OpenSCAD installations.
+its upstream commit, and downloads the matching validated ARM64 GitHub release
+before replacing the per-user ARM64 build. GitHub performs the compilation,
+tests, source publication, and runtime packaging. The local updater never
+silently falls back to compilation. It never removes separate x64 or stable
+OpenSCAD installations.
 
 The checker reads the revision embedded in OpenSCAD's published x64 ZIP without
 executing it. It verifies the ZIP against OpenSCAD's SHA-256 file, but the
@@ -17,9 +18,9 @@ patches needed for MSYS2 ARM64; the build is not byte-identical to the
 upstream x64 nightly.
 
 The existing source checkout only receives an upstream fetch; its branch,
-working tree, and locally modified submodules are not changed. The updater
-builds the merged candidate in an isolated checkout, applies its tracked
-submodule patches, and runs these tests:
+working tree, and locally modified submodules are not changed. GitHub builds
+the merged candidate in an isolated checkout, applies its tracked submodule
+patches, and runs these tests:
 `render-cgal_cube-tests`, `render-manifold_cube-tests`, `render-stl_cube10`, and
 `validatestl_binary_solid`. It also verifies the PE machine is ARM64, checks
 the reported version, and hashes every file copied into the installation.
@@ -35,9 +36,12 @@ build. Check-only and validation-only runs do not change the shortcut.
 
 ## Requirements and setup
 
-Use PowerShell 7, Git for Windows, and an ARM64 MSYS2 CLANGARM64 toolchain with
-the dependencies from `C:\src\openscad_arm64_windows\doc\windows-arm64.md`.
-The installed application uses DLLs from `C:\msys64`; it is not standalone.
+Use PowerShell 7, Git for Windows, and existing GitHub credentials available
+noninteractively through Git Credential Manager. The portable GitHub package
+includes runtime DLLs, Qt plugins, and font configuration; no local MSYS2
+installation is required for downloaded builds. Local compilation with
+`-BuildLocally` still requires the MSYS2 CLANGARM64 toolchain and dependencies
+from `C:\src\openscad_arm64_windows\doc\windows-arm64.md`.
 The source checkout must have an `upstream` remote pointing to
 `https://github.com/openscad/openscad.git`.
 
@@ -67,33 +71,44 @@ pwsh -NoProfile -File .\Update-OpenSCADNightly.ps1 -CheckOnly
 pwsh -NoProfile -File .\Update-OpenSCADNightly.ps1
 pwsh -NoProfile -File .\Test-Nightly.ps1
 pwsh -NoProfile -File .\Test-Candidate.ps1
+pwsh -NoProfile -File .\Test-Download.ps1
 pwsh -NoProfile -File .\Test-Updater.ps1
 pwsh -NoProfile -File .\Test-Registration.ps1
 ```
 
-`-ValidateOnly` performs a real isolated build and tests even when already
-current, without replacing the installed application. `-CheckOnly` fetches
-nightly metadata and upstream refs, but does not build or install.
+`-ValidateOnly` downloads and verifies the matching release without replacing
+the application. `-CheckOnly` checks nightly, release, workflow, and source
+metadata without downloading the ZIP or installing. To deliberately build
+locally, add `-BuildLocally`; with `-ValidateOnly`, this runs a real isolated
+build and tests. The scheduled task uses downloads by default.
 
 ## GitHub source tracking
 
-Normal updates require the source checkout's GitHub `origin`, Git author
-identity, and existing noninteractive Git credentials. After a successful
-build and validation, the updater atomically pushes the tested candidate to
-`windows-arm64` and creates an immutable
-`windows-arm64-build-YYYY.MM.DD-<12-character-commit>` tag. It then installs
-the build and updates the shortcut. Publication uses a normal fast-forward
-push; a concurrent branch update, merge conflict, or push failure stops the
-installation. `-PublishSource` is retained for existing task configurations;
-publication is required for all normal updates.
+The GitHub workflow checks the published nightly every four hours, merges its
+source into the ARM64 branch, and builds it natively. All four tests and a
+separate fresh-runner package validation must pass before the workflow
+fast-forward pushes the tested candidate and creates an immutable
+`windows-arm64-build-YYYY.MM.DD-<12-character-commit>` source tag. It uploads
+release assets to a draft, then publishes the prerelease. Scheduled runs skip
+an already-released candidate; conflicts and concurrent branch changes stop
+publication.
 
-The tag and branch contain the ARM64 source and the submodule patch files, not
-the executable. Submodule patches must be applied as described in the branch's
-build instructions. If installation fails after publication, the tested commit
-remains on GitHub and the previous local installation remains in place. A later
-run rebuilds and retries. Existing installations without a recorded ARM64
-candidate commit are rebuilt and published once even if the nightly is unchanged.
-Check-only, validation-only and manually initialized builds are not published.
+The updater accepts only a portable release matching the current published
+nightly. It verifies GitHub asset digests, source-tag ancestry, successful
+workflow provenance, build tests, clean-runtime results, ZIP size and checksum,
+archive paths, every packaged file hash, and ARM64 binaries. These checks trust
+your GitHub repository and its workflow; checksums are not independent signing.
+Unreleased or failed builds produce a `waiting_for_build` notice and never
+replace the installed version. Releases are searched in at most 100 recent
+entries. The old local-build installation is replaced once by a portable
+release even if its upstream nightly is unchanged.
+
+The order is GitHub build/test/publish, local download/verification,
+installation, then shortcut update. The stable launcher comes from the
+validated package and uses bundled dependencies. Source, release URL, and
+archive hash are recorded in state. `-PublishSource` remains compatible with
+existing task configurations; downloaded builds are already published, while
+explicit local builds still publish their tested source before installation.
 
 ## Recovery
 

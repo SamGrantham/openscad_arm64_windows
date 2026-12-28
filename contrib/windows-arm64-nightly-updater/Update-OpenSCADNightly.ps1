@@ -6,6 +6,7 @@ param(
     [switch]$ValidateOnly,
     [string]$InitializeInstalledCommit,
     [switch]$PublishSource,
+    [switch]$BuildLocally,
     [switch]$LibraryOnly
 )
 
@@ -16,6 +17,7 @@ $updaterSourceDirectory = $SourceDirectory
 . (Join-Path $PSScriptRoot 'Get-OpenSCADNightly.ps1') -LibraryOnly
 $LibraryOnly = $updaterLibraryOnly
 $SourceDirectory = $updaterSourceDirectory
+. (Join-Path $PSScriptRoot 'Get-OpenSCADARM64Release.ps1')
 
 function Write-UpdaterJson {
     param([string]$Path, $Value)
@@ -505,7 +507,7 @@ function Publish-TestedSource {
 
 function Invoke-OpenSCADUpdate {
     param([string]$Source, [string]$Directory, [string]$Install, [switch]$CheckOnly,
-        [switch]$ValidateOnly, [string]$InitializeInstalledCommit, [switch]$PublishSource)
+        [switch]$ValidateOnly, [string]$InitializeInstalledCommit, [switch]$PublishSource, [switch]$BuildLocally)
     New-Item -ItemType Directory -Path $Directory -Force | Out-Null
     $lease = $null
     try {
@@ -548,6 +550,45 @@ function Invoke-OpenSCADUpdate {
         }
         if (-not (Test-CommitAncestor $git $Source $current $target)) {
             throw 'Published nightly is not a descendant of the installed source; refusing a downgrade or rewrite.'
+        }
+        if (-not $BuildLocally) {
+            $release = Get-OpenSCADARM64Release $git $Source (Get-SourcePushUrl $git $Source) $nightly.version $target
+            if ($null -eq $release) {
+                Write-UpdaterEvent $Directory 'waiting_for_build' @{version = $nightly.version; commit = $target}
+                Add-UpdaterNotice $Directory "The published nightly $($nightly.version) has no validated GitHub ARM64 release yet. The installed application was not changed."
+                if ($CheckOnly) { Write-Output 'Waiting for a validated GitHub ARM64 release.' }
+                return
+            }
+            if ($state.PSObject.Properties['distribution'] -and $state.distribution -ceq 'github' -and
+                $state.source_commit -ceq $release.metadata.source_commit -and -not $ValidateOnly) {
+                if (-not $CheckOnly) { Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source }
+                Write-UpdaterEvent $Directory 'up_to_date' @{version = $state.version; commit = $state.source_commit}
+                if ($CheckOnly) { Write-Output "Up to date: $($state.version) ($($state.source_commit))" }
+                return
+            }
+            if ($CheckOnly) {
+                Write-UpdaterEvent $Directory 'update_available' @{version = $nightly.version; commit = $release.metadata.source_commit}
+                Write-Output "Validated GitHub ARM64 update available: $($release.url)"
+                return
+            }
+            $package = Receive-OpenSCADARM64Release $release $Directory
+            Write-UpdaterEvent $Directory 'download_validated' @{commit = $package.commit; release = $package.url}
+            if ($ValidateOnly) {
+                Write-Output "Downloaded package validation passed: $($package.path)"
+                return
+            }
+            $record = [ordered]@{
+                upstream_commit = $target; source_commit = $package.commit; version = $nightly.version
+                executable_sha256 = (Get-FileHash -LiteralPath (Join-Path $package.path 'openscad.exe')).Hash
+                installed_at = [datetime]::UtcNow.ToString('o'); distribution = 'github'
+                release_url = $package.url; archive_sha256 = $release.metadata.archive_sha256
+            }
+            $backup = Install-Nightly $package.path $Install $Directory $record $state.executable_sha256
+            Write-UpdaterEvent $Directory 'installed' @{version = $nightly.version; commit = $package.commit; backup = $backup}
+            try { Update-OpenSCADDesktopShortcut (Get-OpenSCADDesktop) $Install $Source }
+            catch { throw "OpenSCAD installed successfully, but the desktop shortcut update failed: $($_.Exception.Message)" }
+            Add-UpdaterNotice $Directory "OpenSCAD ARM64 updated from GitHub to $($nightly.version). The previous installation is retained at $backup."
+            return
         }
         $hasCandidate = $state.PSObject.Properties['source_commit'] -and
             $state.source_commit -cmatch '^[0-9a-f]{40}$'
@@ -600,7 +641,7 @@ if (-not $LibraryOnly) {
     try {
         Invoke-OpenSCADUpdate -Source $SourceDirectory -Directory $StateDirectory -Install $install `
             -CheckOnly:$CheckOnly -ValidateOnly:$ValidateOnly -InitializeInstalledCommit $InitializeInstalledCommit `
-            -PublishSource:$PublishSource
+            -PublishSource:$PublishSource -BuildLocally:$BuildLocally
     }
     finally { Show-UpdaterNotices $StateDirectory }
 }

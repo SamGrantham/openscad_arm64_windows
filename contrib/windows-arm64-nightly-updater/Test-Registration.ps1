@@ -43,7 +43,9 @@ try {
     $firstScript = $Matches[1]
     if (-not (Test-Path -LiteralPath $firstScript)) { throw 'FAIL: first deployment missing' }
 
+    $script:registered.Description = 'Build and validate OpenSCAD ARM64 nightlies; skip while OpenSCAD is open.'
     . (Join-Path $PSScriptRoot 'Register-OpenSCADNightlyTask.ps1') -StateDirectory $root -PublishSource | Out-Null
+    if ($script:registered.Description -notlike 'Download validated*') { throw 'FAIL: task description migration' }
     $second = $script:registered.Actions[0].Arguments
     if ($second -notmatch ' -PublishSource$') { throw 'FAIL: publishing flag missing from task action' }
     if ($first -ceq $second -or -not (Test-Path -LiteralPath $firstScript)) {

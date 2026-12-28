@@ -9,7 +9,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $StateDirectory 'state.json'))) {
     throw 'Initialize the installed ARM64 build before registering the task.'
 }
 $deployments = [IO.Path]::GetFullPath((Join-Path $StateDirectory 'deployments')).TrimEnd('\') + '\'
-$description = 'Build and validate OpenSCAD ARM64 nightlies; skip while OpenSCAD is open.'
+$description = 'Download validated OpenSCAD ARM64 nightlies; skip while OpenSCAD is open.'
+$previousDescription = 'Build and validate OpenSCAD ARM64 nightlies; skip while OpenSCAD is open.'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $existing = Get-ScheduledTask -TaskName 'OpenSCAD Nightly ARM64 Update' -ErrorAction SilentlyContinue
 $expectedAction = '-File\s+"' + [regex]::Escape($deployments) + '[a-f0-9]{32}\\Update-OpenSCADNightly\.ps1"'
@@ -18,14 +19,14 @@ $existingSid = if ($null -ne $existing) {
     else { [Security.Principal.NTAccount]::new($existing.Principal.UserId).Translate([Security.Principal.SecurityIdentifier]).Value }
 }
 if ($null -ne $existing -and
-    ($existing.Description -cne $description -or @($existing.Actions).Count -ne 1 -or
+    ($existing.Description -cnotin @($description, $previousDescription) -or @($existing.Actions).Count -ne 1 -or
      $existingSid -cne $sid -or $existing.Actions[0].Arguments -notmatch $expectedAction)) {
     throw 'A different scheduled task already uses the updater task name.'
 }
 $runtime = Join-Path $deployments ([guid]::NewGuid().ToString('N'))
 $scriptPath = Join-Path $runtime 'Update-OpenSCADNightly.ps1'
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
-foreach ($name in @('Get-OpenSCADNightly.ps1', 'Update-OpenSCADNightly.ps1', 'run-openscad-arm64.cmd')) {
+foreach ($name in @('Get-OpenSCADNightly.ps1', 'Get-OpenSCADARM64Release.ps1', 'Update-OpenSCADNightly.ps1', 'run-openscad-arm64.cmd')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $runtime -Force
 }
 $patches = Join-Path $runtime 'patches'
