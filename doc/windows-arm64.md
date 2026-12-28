@@ -46,9 +46,11 @@ before rebuilding. Upstream changes can require additional compatibility work.
 
 ## GitHub-hosted build pilot
 
-The **Windows ARM64 build pilot** workflow is manually triggered from the
-Actions tab on the `windows-arm64` branch. Supply the published nightly
-version corresponding to the source revision you are building. It uses a
+The **Windows ARM64 build pilot** workflow runs every four hours and can also
+be triggered from the Actions tab on the `windows-arm64` branch. It discovers
+the published Windows nightly's embedded source revision and merges it into
+the ARM64 branch in the isolated runner checkout. An optional version input
+asserts that the published nightly is the one expected. It uses a
 native Windows ARM64 runner, installs and verifies a native MSYS2 toolchain,
 applies the tracked submodule patches, and runs the same four focused tests
 as the local updater before uploading any build.
@@ -60,8 +62,13 @@ is placed only beside the test binaries and is not included in the ZIP.
 
 Successful runs upload a ZIP, SHA-256 checksum, provenance JSON, and dependency
 package versions. Diagnostic logs are uploaded even on failure. Artifacts are
-retained for 14 days. This pilot does not publish releases, update branches,
-install applications, or change the local updater.
+retained for 14 days. After both validation jobs pass, a publication job
+fast-forward pushes the tested source and its immutable version tag, then
+publishes a GitHub prerelease containing the ZIP, checksum, provenance,
+dependency list, and clean-runtime result. Assets are uploaded to a draft
+before it becomes visible. Existing releases are not overwritten. Scheduled
+runs skip an already-released candidate; merge conflicts or concurrent branch
+changes stop publication. The workflow never installs local applications.
 
 The ZIP bundles ARM64 runtime DLLs, Qt plugins, font configuration, dependency
 licenses, and a file-hash manifest. Extract it and use `run-openscad-portable.cmd`
@@ -77,8 +84,10 @@ offscreen plugin. No dependency installation occurs in that job. This checks
 portable runtime loading, not interactive desktop behavior on every Windows
 machine. Both jobs must pass before considering the package validated.
 
-Do not feed the ZIP into the updater yet. Automated release selection,
-download validation, and integration with the existing rollback/shortcut
-workflow are separate work; the known-good local updater is unchanged.
+The local nightly updater can consume these releases after checking their
+successful workflow, source tag, nightly ancestry, metadata, archive checksum,
+runtime manifest, and ARM64 binaries. Its existing rollback and shortcut
+checks remain in effect. A nightly without a validated release leaves the
+current local installation unchanged.
 MSYS2 packages are rolling releases; the installer hash and package list are
 recorded to make failures diagnosable, not to promise reproducible binaries.

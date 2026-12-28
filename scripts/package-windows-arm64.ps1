@@ -66,6 +66,7 @@ New-Item -ItemType Directory -Path (Join-Path $Install 'etc') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $Toolchain 'etc\fonts') -Destination (Join-Path $Install 'etc\fonts') -Recurse
 Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'COPYING') -Destination $Install
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run-openscad-portable.cmd') -Destination $Install
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run-openscad-portable.cmd') -Destination (Join-Path $Install 'run-openscad-arm64.cmd')
 $manifest = @(Get-ChildItem -LiteralPath $Install -Recurse -File | Sort-Object FullName | ForEach-Object {
     @{path = [IO.Path]::GetRelativePath($Install, $_.FullName); sha256 = (Get-FileHash $_.FullName).Hash.ToLowerInvariant()}
 })

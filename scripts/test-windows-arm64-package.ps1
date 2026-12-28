@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$ArchiveDirectory)
+param([Parameter(Mandatory)][string]$ArchiveDirectory, [string]$ExpectedCommit = $env:GITHUB_SHA)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -15,7 +15,7 @@ if ($hash -cne $provenance.archive_sha256 -or
     (Get-Content -LiteralPath ($archive.FullName + '.sha256') -Raw).Trim() -cne "$hash  $($archive.Name)") {
     throw 'Package checksum verification failed.'
 }
-if ($provenance.source_commit -cne $env:GITHUB_SHA) { throw 'Package is not from this workflow revision.' }
+if ($provenance.source_commit -cne $ExpectedCommit) { throw 'Package is not from the tested candidate revision.' }
 $package = Join-Path $env:RUNNER_TEMP 'OpenSCAD portable validation'
 Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
 $manifest = @(Get-Content -LiteralPath (Join-Path $package 'runtime-manifest.json') -Raw | ConvertFrom-Json)

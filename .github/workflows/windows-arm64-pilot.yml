@@ -4,10 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Published nightly version (YYYY.MM.DD)
-        required: true
-        default: '2026.12.27'
+        description: Optional assertion of the published nightly version
+        required: false
+        default: ''
         type: string
+  schedule:
+    - cron: '17 */4 * * *'
 
 permissions:
   contents: read
@@ -20,6 +22,9 @@ jobs:
   build:
     runs-on: windows-11-arm
     timeout-minutes: 120
+    outputs:
+      candidate: ${{ steps.native.outputs.candidate }}
+      skipped: ${{ steps.native.outputs.skipped }}
     steps:
       - name: Checkout the dispatched source revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -28,11 +33,14 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Build and validate native ARM64
+        id: native
         shell: pwsh
         env:
           NIGHTLY_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: .\scripts\github-windows-arm64-build.ps1 -Version $env:NIGHTLY_VERSION
       - name: Upload tested build
+        if: steps.native.outputs.skipped != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: openscad-windows-arm64-${{ github.run_id }}
@@ -51,6 +59,7 @@ jobs:
           retention-days: 14
   clean-runtime:
     needs: build
+    if: needs.build.outputs.skipped != 'true'
     runs-on: windows-11-arm
     timeout-minutes: 15
     steps:
@@ -65,7 +74,9 @@ jobs:
           path: downloaded-build
       - name: Validate without installing dependencies
         shell: pwsh
-        run: .\scripts\test-windows-arm64-package.ps1 -ArchiveDirectory (Join-Path $env:GITHUB_WORKSPACE 'downloaded-build')
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ needs.build.outputs.candidate }}
+        run: .\scripts\test-windows-arm64-package.ps1 -ArchiveDirectory (Join-Path $env:GITHUB_WORKSPACE 'downloaded-build') -ExpectedCommit $env:EXPECTED_SOURCE_COMMIT
       - name: Upload clean-runner validation
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -74,3 +85,29 @@ jobs:
           path: downloaded-build\clean-validation\*
           if-no-files-found: warn
           retention-days: 14
+  publish:
+    needs: [build, clean-runtime]
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout publication scripts and source history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Download tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: openscad-windows-arm64-${{ github.run_id }}
+          path: release-package
+      - name: Download clean-runtime result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: openscad-windows-arm64-clean-validation-${{ github.run_id }}
+          path: clean-result
+      - name: Publish tested source and release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .\scripts\publish-windows-arm64-release.ps1 -ArchiveDirectory (Join-Path $env:GITHUB_WORKSPACE 'release-package') -ValidationDirectory (Join-Path $env:GITHUB_WORKSPACE 'clean-result')

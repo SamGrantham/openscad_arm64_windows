@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)]
-    [ValidatePattern('^\d{4}\.\d{2}\.\d{2}$')]
+    [ValidatePattern('^$|^\d{4}\.\d{2}\.\d{2}$')]
     [string]$Version
 )
 
@@ -37,6 +36,43 @@ function Assert-Arm64 {
     finally { $reader.Dispose() }
 }
 
+. (Join-Path $PSScriptRoot 'get-published-nightly.ps1')
+$nightly = Get-PublishedNightly
+if ($Version -and $Version -cne $nightly.version) { throw 'Requested version does not match the published nightly.' }
+$Version = $nightly.version
+$startingCommit = & git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve starting ARM64 branch revision.' }
+Invoke-Native 'git' @('fetch', '--no-tags', '--no-recurse-submodules', 'https://github.com/openscad/openscad.git', 'master')
+$upstream = & git rev-parse --verify "$($nightly.commit)^{commit}"
+if ($LASTEXITCODE -ne 0 -or $upstream -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve published nightly source.' }
+& git merge-base --is-ancestor $upstream FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Published nightly is not on upstream master.' }
+$previousUpstream = & git merge-base HEAD FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve current ARM64 upstream base.' }
+& git merge-base --is-ancestor $previousUpstream $upstream
+if ($LASTEXITCODE -ne 0) { throw 'Published nightly would downgrade or rewrite the ARM64 branch.' }
+Invoke-Native 'git' @('config', 'user.name', 'github-actions[bot]')
+Invoke-Native 'git' @('config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
+Invoke-Native 'git' @('merge', '--no-ff', '--no-commit', $upstream)
+& git rev-parse --verify -q MERGE_HEAD 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Invoke-Native 'git' @('commit', '-m', "Merge published nightly $Version for ARM64",
+        '-m', "Upstream: $upstream`n`nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>")
+}
+Invoke-Native 'git' @('submodule', 'update', '--init', '--recursive', '--jobs', '4')
+$commit = & git rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve tested candidate.' }
+if ($env:GITHUB_EVENT_NAME -eq 'schedule') {
+    $tag = "windows-arm64-build-$Version-$($commit.Substring(0, 12))"
+    $existing = & gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName --jq '.[].tagName'
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing ARM64 releases.' }
+    if ($tag -cin $existing) {
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'skipped=true'
+        Write-Output 'This ARM64 candidate already has a published release; no rebuild needed.'
+        return
+    }
+}
+
 $release = Invoke-RestMethod 'https://api.github.com/repos/msys2/msys2-installer/releases/tags/nightly-x86_64'
 $assets = @($release.assets | Where-Object name -CEQ 'msys2-arm64-latest.exe')
 if ($assets.Count -ne 1 -or $assets[0].digest -cnotmatch '^sha256:([a-f0-9]{64})$') {
@@ -65,11 +101,6 @@ $env:PATH = "$bin;$(Join-Path $msys 'usr\bin');$env:PATH"
 Assert-Arm64 (Join-Path $bin 'clang++.exe')
 Assert-Arm64 (Join-Path $bin 'Qt6Core.dll')
 
-$commit = & git rev-parse HEAD
-if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve the candidate commit.' }
-Invoke-Native 'git' @('fetch', '--no-tags', 'https://github.com/openscad/openscad.git', 'master')
-$upstream = & git merge-base HEAD FETCH_HEAD
-if ($LASTEXITCODE -ne 0 -or $upstream -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve upstream provenance.' }
 foreach ($module in 'Clipper2', 'manifold') {
     $patch = Join-Path $root "scripts\windows-arm64-$($module.ToLowerInvariant()).patch"
     $directory = Join-Path $root "submodules\$module"
@@ -118,6 +149,9 @@ $artifacts = Join-Path $root 'pilot-artifacts'
 New-Item -ItemType Directory -Path $artifacts | Out-Null
 $zip = Join-Path $artifacts "OpenSCAD-$Version-$($commit.Substring(0, 12))-ARM64.zip"
 Compress-Archive -Path (Join-Path $install '*') -DestinationPath $zip
+if ($commit -cne $startingCommit) {
+    Invoke-Native 'git' @('bundle', 'create', (Join-Path $artifacts 'candidate.bundle'), 'HEAD', "^$startingCommit")
+}
 $hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$zip.sha256", "$hash  $([IO.Path]::GetFileName($zip))`n")
 @{
@@ -137,4 +171,5 @@ $hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
 } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $artifacts 'provenance.json') -Encoding utf8
 & $bash -lc 'pacman -Q' | Set-Content (Join-Path $artifacts 'packages.txt') -Encoding utf8
 if ($LASTEXITCODE -ne 0) { throw 'Could not record dependency package versions.' }
+Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value @("candidate=$commit", "version=$Version", 'skipped=false')
 Write-Output "Pilot build and validation passed: $zip"
