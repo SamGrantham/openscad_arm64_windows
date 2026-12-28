@@ -63,8 +63,22 @@ package versions. Diagnostic logs are uploaded even on failure. Artifacts are
 retained for 14 days. This pilot does not publish releases, update branches,
 install applications, or change the local updater.
 
-The ZIP is not standalone: it does not bundle the MSYS2 runtime DLLs or Qt
-plugins. Do not feed it into the updater yet. Runtime packaging and clean-machine
-validation are required before switching installation to downloaded builds.
+The ZIP bundles ARM64 runtime DLLs, Qt plugins, font configuration, dependency
+licenses, and a file-hash manifest. Extract it and use `run-openscad-portable.cmd`
+to launch without installing MSYS2. Qt deployment uses `windeployqt`; a recursive
+import scan adds non-system DLL dependencies and rejects unresolved imports or
+non-ARM64 runtimes. Windows system DLLs are not redistributed.
+
+A separate `clean-runtime` job downloads the ZIP onto a fresh ARM64 runner,
+verifies its checksums and file manifest, and removes MSYS2 and development
+tools from `PATH`. It checks the reported version, exports a 12-triangle cube
+with both CGAL and Manifold, and verifies GUI startup using the bundled Qt
+offscreen plugin. No dependency installation occurs in that job. This checks
+portable runtime loading, not interactive desktop behavior on every Windows
+machine. Both jobs must pass before considering the package validated.
+
+Do not feed the ZIP into the updater yet. Automated release selection,
+download validation, and integration with the existing rollback/shortcut
+workflow are separate work; the known-good local updater is unchanged.
 MSYS2 packages are rolling releases; the installer hash and package list are
 recorded to make failures diagnosable, not to promise reproducible binaries.

@@ -111,6 +111,8 @@ $reported = & (Join-Path $install 'openscad.com') --version 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0 -or $reported -notmatch ('OpenSCAD version ' + [regex]::Escape($Version))) {
     throw 'Built executable did not report the expected version.'
 }
+& (Join-Path $PSScriptRoot 'package-windows-arm64.ps1') -Install $install `
+    -Toolchain (Join-Path $msys 'clangarm64') -Log $log
 
 $artifacts = Join-Path $root 'pilot-artifacts'
 New-Item -ItemType Directory -Path $artifacts | Out-Null
@@ -129,8 +131,9 @@ $hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
     test_renderer = 'Mesa 26.3.3 ARM64 llvmpipe'
     mesa_archive_sha256 = $mesaHash
     workflow_run = "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-    standalone = $false
-    runtime_requirement = 'Matching MSYS2 CLANGARM64 DLLs and Qt plugins; not ready for automatic installation.'
+    standalone = $true
+    runtime_requirement = 'Windows ARM64; bundled DLLs, Qt plugins, and font configuration.'
+    clean_machine_validation = 'Required in the separate clean-runtime job before use.'
 } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $artifacts 'provenance.json') -Encoding utf8
 & $bash -lc 'pacman -Q' | Set-Content (Join-Path $artifacts 'packages.txt') -Encoding utf8
 if ($LASTEXITCODE -ne 0) { throw 'Could not record dependency package versions.' }
