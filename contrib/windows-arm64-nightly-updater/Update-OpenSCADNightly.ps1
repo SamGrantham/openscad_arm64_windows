@@ -429,7 +429,8 @@ function Update-OpenSCADDesktopShortcut {
     foreach ($file in @($launcher, $exe)) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Shortcut target missing: $file" }
     }
-    $temporary = Join-Path $Desktop ("OpenSCAD.$([guid]::NewGuid().ToString('N')).tmp.lnk")
+    # Staged outside the Desktop so OneDrive cannot lock it and leave it behind.
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ("OpenSCAD.$([guid]::NewGuid().ToString('N')).tmp.lnk")
     $shell = New-Object -ComObject WScript.Shell
     try {
         if (Test-Path -LiteralPath $path) {
@@ -446,6 +447,8 @@ function Update-OpenSCADDesktopShortcut {
                 if ($existing.Arguments -ne '') {
                     throw "Desktop shortcut has custom arguments; not overwriting: $path"
                 }
+                if ($existing.TargetPath -ieq $launcher -and $existing.WorkingDirectory -ieq $Install -and
+                    $existing.IconLocation -ieq "$exe,0") { return }
             }
             finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($existing) }
             Copy-Item -LiteralPath $path -Destination $temporary
@@ -467,10 +470,16 @@ function Update-OpenSCADDesktopShortcut {
             }
         }
         finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($verified) }
-        [IO.File]::Move($temporary, $path, $true)
+        for ($attempt = 1; ; $attempt++) {
+            try { [IO.File]::Move($temporary, $path, $true); break }
+            catch {
+                if ($attempt -ge 5) { throw }
+                Start-Sleep -Seconds 1
+            }
+        }
     }
     finally {
-        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue }
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
     }
 }

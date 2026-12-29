@@ -139,6 +139,22 @@ try {
         param($shortcut)
         Assert-Test ($shortcut.TargetPath -ieq (Join-Path $install 'run-openscad-arm64.cmd')) 'Legacy desktop shortcut points to installed launcher'
         Assert-Test ($shortcut.WorkingDirectory -ieq $install) 'Shortcut working directory is updated'
+    }
+    $written = [datetime]'2020-01-01'
+    (Get-Item -LiteralPath $shortcutPath).LastWriteTime = $written
+    Update-OpenSCADDesktopShortcut $script:desktop $install $root
+    Assert-Test ((Get-Item -LiteralPath $shortcutPath).LastWriteTime -eq $written) 'Correct shortcut is not rewritten'
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
+        $shortcut.TargetPath = Join-Path $root 'scripts\run-windows-arm64.cmd'
+        $shortcut.Save()
+    }
+    $lock = [IO.File]::Open($shortcutPath, 'Open', 'Read', 'Read')
+    try { Assert-Throws { Update-OpenSCADDesktopShortcut $script:desktop $install $root } 'denied|being used' }
+    finally { $lock.Dispose() }
+    Assert-Test (@(Get-ChildItem -LiteralPath $script:desktop -Filter '*.tmp.lnk').Count -eq 0) 'Locked shortcut leaves no temporary file on the desktop'
+    Use-TestShortcut $shortcutPath {
+        param($shortcut)
         $shortcut.TargetPath = Join-Path $root 'another-app.exe'
         $shortcut.Save()
     }
